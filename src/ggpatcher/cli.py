@@ -62,7 +62,7 @@ def _options_from(args) -> Options:
     opts = Options.load(args.options) if getattr(args, "options", "") else Options()
     for field in ("mode", "size_gib", "gpu_family", "kit", "esp_device",
                   "container", "partition_name", "usb_device", "esp_dir",
-                  "basesystem", "work"):
+                  "basesystem", "work", "config_mode"):
         value = getattr(args, field, None)
         if value not in (None, ""):
             setattr(opts, field, value)
@@ -107,8 +107,13 @@ def cmd_install(args) -> int:
     print(f"Target container: {opts.container} "
           f"(partition '{opts.partition_name}', {opts.size_gib}GiB, "
           f"GPU pack: {opts.gpu_family})")
-    print(f"Existing ESP: {opts.esp_device} "
-          "(backed up, then merged; Tahoe keeps booting from it)")
+    if opts.config_mode == "separate":
+        print(f"Existing ESP: {opts.esp_device} (backed up; Tahoe config "
+              "untouched except one chainload entry, Golden Gate gets "
+              "EFI/OC-GoldenGate/ with its own config.plist)")
+    else:
+        print(f"Existing ESP: {opts.esp_device} "
+              "(backed up, then merged; Tahoe keeps booting from it)")
     print("Assembly command:")
     print("   $ " + shlex.join(assemble_command(opts)))
     if not args.execute:
@@ -187,6 +192,8 @@ def main(argv=None) -> int:
         parser.add_argument("--esp-dir", default="")
         parser.add_argument("--basesystem", default="")
         parser.add_argument("--work", default="")
+        parser.add_argument("--config-mode", default="",
+                            choices=["", "separate", "merge"])
 
     i = sub.add_parser("install")
     add_options(i)

@@ -32,6 +32,7 @@ struct InstallOptions: Codable {
     var espDir: String = ""
     var basesystem: String = ""
     var work: String = ""
+    var configMode: String = "separate"
 
     enum CodingKeys: String, CodingKey {
         case mode
@@ -45,6 +46,7 @@ struct InstallOptions: Codable {
         case espDir = "esp_dir"
         case basesystem
         case work
+        case configMode = "config_mode"
     }
 }
 
@@ -82,6 +84,10 @@ struct ContentView: View {
                         get: { Double(options.sizeGiB) },
                         set: { options.sizeGiB = Int($0) }),
                         in: 60...200, step: 10)
+                }
+                Picker("config.plist方式", selection: $options.configMode) {
+                    Text("分離 (推奨)").tag("separate")
+                    Text("マージ").tag("merge")
                 }
                 Picker("GPUパック", selection: $options.gpuFamily) {
                     ForEach(gpuFamilies, id: \.self) { family in
@@ -174,7 +180,11 @@ struct ContentView: View {
         } message: {
             Text("対象コンテナ: \(options.container)"
                  + "（\(options.partitionName), \(options.sizeGiB) GiB）\n"
-                 + "ESP: \(options.espDevice)（バックアップ後にマージ）\n"
+                 + "ESP: \(options.espDevice)（方式: "
+                 + (options.configMode == "separate"
+                    ? "分離。Tahoe側は変更せず OC-GoldenGate を追加"
+                    : "マージ。既存configへ統合")
+                 + "）\n"
                  + "Tahoe は消えません。書き込みはコアの安全ゲートを"
                  + "通った場合のみ行われます。")
         }

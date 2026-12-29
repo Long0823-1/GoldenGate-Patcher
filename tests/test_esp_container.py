@@ -235,3 +235,59 @@ class OptionsCliTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeparateConfigTest(unittest.TestCase):
+    def test_gg_config_no_min_kernel_smbios_kept(self):
+        config = tahoe_config()
+        gg, report = esp.make_golden_gate_config(config, "intel-kbl", 0x5917)
+        for entry in gg["Kernel"]["Add"]:
+            if entry["BundlePath"] in esp.GG_KEXTS:
+                self.assertEqual(entry["MinKernel"], "")   # no gate needed
+        self.assertEqual(gg["PlatformInfo"], config["PlatformInfo"])
+        self.assertTrue(gg["Kernel"]["Quirks"]["DummyPowerManagement"])
+        self.assertEqual(len(report.disabled_kexts), 2)    # AICPM off
+
+    def test_chainload_entry_idempotent(self):
+        merged, added = esp.add_chainload_entry(tahoe_config())
+        self.assertTrue(added)
+        entry = merged["Misc"]["Entries"][0]
+        self.assertEqual(entry["Path"], "EFI\\OC-GoldenGate\\OpenCore.efi")
+        again, added_again = esp.add_chainload_entry(merged)
+        self.assertFalse(added_again)
+        self.assertEqual(len(again["Misc"]["Entries"]), 1)
+
+    def test_gg_config_has_no_chainload_to_itself(self):
+        with_entry, _ = esp.add_chainload_entry(tahoe_config())
+        gg, _ = esp.make_golden_gate_config(with_entry, "intel-kbl")
+        self.assertEqual(gg["Misc"]["Entries"], [])
+
+    def test_install_separate_config_tree(self):
+        with tempfile.TemporaryDirectory() as d:
+            efi = Path(d) / "EFI"
+            (efi / "OC" / "Drivers").mkdir(parents=True)
+            (efi / "OC" / "OpenCore.efi").write_bytes(b"oc")
+            (efi / "OC" / "config.plist").write_bytes(
+                plistlib.dumps(tahoe_config()))
+            report = esp.install_separate_config(efi, "intel-kbl", 0x5917)
+            self.assertTrue(report.copied_oc_tree)
+            self.assertTrue(report.chainload_added)
+            self.assertTrue(Path(report.backup).is_dir())
+            gg = plistlib.loads(
+                (efi / "OC-GoldenGate" / "config.plist").read_bytes())
+            self.assertTrue(any(e["BundlePath"] == "HaoExec.kext"
+                                for e in gg["Kernel"]["Add"]))
+            tahoe = plistlib.loads((efi / "OC" / "config.plist").read_bytes())
+            # Tahoe config: only the chainload entry was added.
+            self.assertEqual(len(tahoe["Misc"]["Entries"]), 1)
+            self.assertFalse(any(e["BundlePath"] == "HaoExec.kext"
+                                 for e in tahoe["Kernel"]["Add"]))
+            # Re-run: no duplicate entry, tree not recopied.
+            report2 = esp.install_separate_config(efi, "intel-kbl", 0x5917)
+            self.assertFalse(report2.copied_oc_tree)
+            self.assertFalse(report2.chainload_added)
+
+    def test_config_mode_option(self):
+        self.assertEqual(Options().config_mode, "separate")
+        self.assertEqual(Options(config_mode="merge").validate(), [])
+        self.assertTrue(Options(config_mode="bogus").validate())

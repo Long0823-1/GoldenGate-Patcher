@@ -15,6 +15,7 @@ from .gpu import FAMILIES
 from .plan import MIN_SIZE_GIB
 
 MODES = ("partition", "usb")
+CONFIG_MODES = ("separate", "merge")
 CONTAINER_RE = re.compile(r"disk[0-9]+$")
 PARTITION_RE = re.compile(r"disk[0-9]+s[0-9]+$")
 
@@ -32,11 +33,14 @@ class Options:
     esp_dir: str = ""                # EFI tree for the USB image
     basesystem: str = ""             # Tahoe BaseSystem.dmg for USB
     work: str = ""                   # assembly work folder
+    config_mode: str = "separate"    # separate (recommended) | merge
 
     def validate(self) -> list[str]:
         problems = []
         if self.mode not in MODES:
             problems.append(f"mode must be one of {MODES}")
+        if self.config_mode not in CONFIG_MODES:
+            problems.append(f"config_mode must be one of {CONFIG_MODES}")
         if self.size_gib < MIN_SIZE_GIB:
             problems.append(f"size_gib below the {MIN_SIZE_GIB}GiB minimum")
         if self.gpu_family != "auto" and self.gpu_family not in FAMILIES:
