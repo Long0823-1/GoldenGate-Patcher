@@ -28,7 +28,7 @@ kext/ブートファイル + OCLP + hao-runtime による ARM 専用プログラ
 | GPU ファミリ | 例 | 状態 |
 |---|---|---|
 | `intel-ivb` | HD Graphics 4000 | hao-patcher 上流で実証済み (MacBookPro9,2) |
-| `intel-skl` / `intel-kbl` | HD 530 / UHD 620 | パック定義済み・実機未検証 (Tahoe donor 経路) |
+| `intel-skl` / `intel-kbl` | HD 530 / UHD 620 (8086:5916/5917) | パック定義済み・実機未検証 (Tahoe donor 経路) |
 | `intel-cfl` | UHD 620 / 630 (Comet Lake) | パック定義済み・実機未検証 (hao 語彙への追加が前提) |
 | `amd-polaris` | Radeon RX 560 / 570 / 580 | パック定義済み・実機未検証 |
 | `amd-vega` / `amd-navi` | Vega 56 / RX 5700 | パック定義済み・実機未検証 |
@@ -101,7 +101,7 @@ open dist/GoldenGatePatcher.app
 
 ```sh
 export PYTHONPATH=src
-python3 -m ggpatcher preflight
+python3 -m ggpatcher preflight --esp-device disk0s2  # ESP空きも評価
 python3 -m ggpatcher plan --size-gib 80 --container-gib 240 --free-gib 120
 python3 -m ggpatcher install --container disk5 --esp-device disk0s1 \
     --tahoe-container-gib 240 --tahoe-free-gib 120   # dry-run
@@ -156,3 +156,15 @@ GoldenGate Patcher.app (SwiftUI, Tahoe 上で実行)
 
 自作コード・文書は MIT License。第三者コード、Apple コンポーネントは
 各自の条件に従います。macOS 本体は含まれません。
+
+## 実機実測メモ (IdeaPad 320, 2026-12-29)
+
+- Tahoe 26.7.5 / x86_64 / SIP Filesystem Protections: disabled。
+  boot-args は `-btleadv darkwake=0 unfairgva=4` で
+  `amfi_get_out_of_my_way=1` が無く、前提チェックで不足として検出される。
+- GPU は Intel UHD Graphics 620 (8086:5916, Kaby Lake) → `intel-kbl`。
+- ESP (disk0s2) は 97MiB 中 35MiB 空き、既存 OC は 52M。分離方式は
+  OC 一式の複製ではなく、参照されるドライバ/ACPI/kext だけの
+  スリム構成で作る。前提チェック (`preflight --esp-device`) が
+  空き不足を検出した場合はマージ方式を提案する。
+- Tahoe コンテナ 254.4GB、空き 219.1GB で別パーティション計画は成立。

@@ -8,5 +8,12 @@
   "Intel Kaby Lake"
  ],
  "phase": "installer",
- "note": "Tahoe donor kexts via OCLP patchset; UHD 620 is the first test target."
+ "note": "Tahoe donor kexts via OCLP patchset; UHD 620 (8086:5916, IdeaPad 320 measured; 8086:5917 Kaby Lake-R) is the first test target.",
+ "device_ids": [
+  "8086:5916",
+  "8086:5917",
+  "8086:591b",
+  "8086:5926",
+  "8086:5927"
+ ]
 }

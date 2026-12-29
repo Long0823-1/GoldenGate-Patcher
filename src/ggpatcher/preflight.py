@@ -8,6 +8,7 @@ in place, and reports the GPU so a pack can be selected.
 from __future__ import annotations
 
 import platform
+import plistlib
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -68,7 +69,22 @@ def _run(*cmd: str) -> str:
         return getattr(e, "output", "") or ""
 
 
-def run_preflight() -> Report:
+def parse_diskutil_info(data: bytes) -> dict:
+    try:
+        return plistlib.loads(data)
+    except Exception:
+        return {}
+
+
+def esp_free_bytes(info: dict) -> int | None:
+    for key in ("FreeSpace", "VolumeFreeSpace", "APFSVolumeFreeSpace"):
+        if isinstance(info.get(key), int):
+            return info[key]
+    return None
+
+
+def run_preflight(esp_device: str = "",
+                  config_mode: str = "separate") -> Report:
     r = Report()
     machine = platform.machine()
     r.add("arch", machine == "x86_64", f"{machine} (Intel x86_64 required)")
@@ -82,6 +98,41 @@ def run_preflight() -> Report:
           "SIP filesystem protection must be disabled for assembly")
 
     boot_args = parse_boot_args(_run("nvram", "boot-args"))
+    current = " ".join(k if not v else f"{k}={v}"
+                       for k, v in boot_args.items() if k != "boot-args")
     r.add("amfi", boot_args.get("amfi_get_out_of_my_way") == "1",
-          "boot-args must contain amfi_get_out_of_my_way=1")
+          "boot-args must contain amfi_get_out_of_my_way=1"
+          + (f" (current: {current})" if current else " (none set)"))
+
+    if esp_device:
+        from pathlib import Path
+
+        from . import esp as esp_mod
+        try:
+            raw = subprocess.check_output(
+                ["diskutil", "info", "-plist", esp_device],
+                stderr=subprocess.STDOUT)
+        except (OSError, subprocess.CalledProcessError):
+            raw = b""
+        info = parse_diskutil_info(raw)
+        free = esp_free_bytes(info)
+        mount = info.get("MountPoint", "")
+        efi_dir = Path(mount) / "EFI" if mount else None
+        if free is not None and efi_dir and \
+                (efi_dir / "OC" / "config.plist").is_file():
+            assessment = esp_mod.assess_esp(efi_dir, free)
+            ok = config_mode == "merge" or assessment.separate_fits
+            detail = assessment.render()
+            if not ok:
+                detail += (" -- separate mode does not fit this ESP; "
+                           "use config_mode=merge or free ESP space")
+            r.add("esp-space", ok, detail)
+        elif free is not None:
+            r.add("esp-space", True,
+                  f"ESP {esp_device} free {free // (1024 * 1024)}MiB "
+                  "(not mounted; mount it to assess separate vs merge)")
+        else:
+            r.add("esp-space", False,
+                  f"cannot read ESP {esp_device} free space via "
+                  "diskutil info; check the device name")
     return r

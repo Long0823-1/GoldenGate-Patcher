@@ -27,7 +27,7 @@ KNOWN = {
     (0x8086, 0x1926): ("intel-skl", "Intel Iris Graphics 540"),
     (0x8086, 0x1927): ("intel-skl", "Intel Iris Graphics 550"),
     # Intel Kaby Lake / Kaby Lake-R
-    (0x8086, 0x5916): ("intel-kbl", "Intel HD Graphics 620"),
+    (0x8086, 0x5916): ("intel-kbl", "Intel UHD Graphics 620"),  # IdeaPad 320 measured
     (0x8086, 0x5917): ("intel-kbl", "Intel UHD Graphics 620"),
     (0x8086, 0x591B): ("intel-kbl", "Intel HD Graphics 630"),
     (0x8086, 0x5926): ("intel-kbl", "Intel Iris Plus Graphics 640"),

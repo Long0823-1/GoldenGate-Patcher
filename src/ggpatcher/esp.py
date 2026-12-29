@@ -69,6 +69,7 @@ IG_PLATFORM_ID = {
 }
 # Per-device overrides where the family default is wrong for the part.
 IG_PLATFORM_ID_BY_DEVICE = {
+    0x5916: bytes.fromhex("00001659"),   # UHD 620 (IdeaPad 320 measured)
     0x5917: bytes.fromhex("00001659"),   # UHD 620 (Kaby Lake-R laptop)
     0x3EA5: bytes.fromhex("0900A53E"),   # Iris Plus 655
 }
@@ -227,6 +228,8 @@ def make_golden_gate_config(tahoe_config: dict,
     """
     config, report = merge_config(tahoe_config, gpu_family, gpu_device_id,
                                   kexts=kexts, min_kernel="")
+    # Slim tree: Tools are not copied, so do not reference them.
+    config.setdefault("Misc", {})["Tools"] = []
     entries = config.get("Misc", {}).get("Entries", [])
     config.setdefault("Misc", {})["Entries"] = [
         e for e in entries
@@ -280,12 +283,14 @@ def install_separate_config(efi_dir: Path,
     if backup:
         report.backup = str(backup_esp(efi_dir))
 
+    tahoe_config = plistlib.loads(tahoe_config_path.read_bytes())
     gg_dir = efi_dir / GG_OC_DIR
     if not gg_dir.exists():
-        shutil.copytree(efi_dir / "OC", gg_dir)
+        # Slim copy only: a full OC duplicate does not fit a typical
+        # 100MiB ESP that already holds Tahoe's OpenCore.
+        copy_slim_oc_tree(efi_dir / "OC", gg_dir, tahoe_config)
         report.copied_oc_tree = True
 
-    tahoe_config = plistlib.loads(tahoe_config_path.read_bytes())
     gg_config, report.merge = make_golden_gate_config(
         tahoe_config, gpu_family, gpu_device_id)
     gg_config_path = gg_dir / "config.plist"
@@ -298,3 +303,95 @@ def install_separate_config(efi_dir: Path,
             tahoe_config_path.write_bytes(plistlib.dumps(merged))
         report.chainload_added = added
     return report
+
+
+# --- ESP space / slim separate tree ------------------------------------
+# Measured on IdeaPad 320 (2026-12-29): ESP disk0s2 is 97MiB with
+# 35MiB free and the existing OC tree alone is 52M, so copying the
+# whole OC tree for separate mode does not fit. The slim tree copies
+# only what the Golden Gate config actually references: OpenCore.efi,
+# enabled UEFI drivers, enabled ACPI tables and enabled kext bundles
+# (minus the disabled AICPM pair). Resources/Tools/Audio and disabled
+# or unreferenced files stay behind.
+
+def _enabled_paths(entries, key):
+    return [str(e[key]) for e in entries or []
+            if isinstance(e, dict) and e.get("Enabled", True) and e.get(key)]
+
+
+def slim_oc_files(oc_dir: Path, config: dict) -> list[Path]:
+    """Files (relative to oc_dir) the slim GG tree needs."""
+    oc_dir = Path(oc_dir)
+    wanted = ["OpenCore.efi"]
+    wanted += [f"Drivers/{p}" for p in _enabled_paths(
+        config.get("UEFI", {}).get("Drivers"), "Path")]
+    wanted += [f"ACPI/{p}" for p in _enabled_paths(
+        config.get("ACPI", {}).get("Add"), "Path")]
+    for bundle in _enabled_paths(config.get("Kernel", {}).get("Add"),
+                                 "BundlePath"):
+        if any(bundle.endswith(a) for a in AICPM_BUNDLES):
+            continue  # disabled for Golden Gate; do not copy
+        wanted.append(f"Kexts/{bundle}")
+    return [Path(w) for w in dict.fromkeys(wanted)
+            if (oc_dir / w).exists()]
+
+
+def tree_size(path: Path) -> int:
+    path = Path(path)
+    if path.is_file():
+        return path.stat().st_size
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+
+
+def slim_oc_size(oc_dir: Path, config: dict) -> int:
+    return sum(tree_size(Path(oc_dir) / rel)
+               for rel in slim_oc_files(oc_dir, config))
+
+
+@dataclass
+class EspAssessment:
+    free_bytes: int
+    slim_bytes: int
+    full_bytes: int
+    separate_fits: bool
+    recommendation: str   # "separate" | "merge"
+
+    def render(self) -> str:
+        mib = 1024 * 1024
+        return (f"ESP free {self.free_bytes / mib:.0f}MiB; separate "
+                f"(slim) needs {self.slim_bytes / mib:.0f}MiB, full OC "
+                f"copy would need {self.full_bytes / mib:.0f}MiB; "
+                f"recommended config mode: {self.recommendation}")
+
+
+def assess_esp(efi_dir: Path, free_bytes: int,
+               headroom_bytes: int = 8 * 1024 * 1024) -> EspAssessment:
+    """Decide separate vs merge from measured ESP free space.
+
+    Separate mode is preferred, but only when the slim tree fits with
+    headroom left for config backups; otherwise merge mode (one
+    config, a few kexts added) is the recommendation.
+    """
+    efi_dir = Path(efi_dir)
+    config = plistlib.loads((efi_dir / "OC" / "config.plist").read_bytes())
+    slim = slim_oc_size(efi_dir / "OC", config)
+    full = tree_size(efi_dir / "OC")
+    fits = slim + headroom_bytes <= free_bytes
+    return EspAssessment(free_bytes=free_bytes, slim_bytes=slim,
+                         full_bytes=full, separate_fits=fits,
+                         recommendation="separate" if fits else "merge")
+
+
+def copy_slim_oc_tree(oc_dir: Path, gg_dir: Path, config: dict) -> int:
+    """Copy only slim_oc_files into gg_dir; returns bytes copied."""
+    oc_dir, gg_dir = Path(oc_dir), Path(gg_dir)
+    copied = 0
+    for rel in slim_oc_files(oc_dir, config):
+        src, dst = oc_dir / rel, gg_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        else:
+            shutil.copy2(src, dst)
+        copied += tree_size(src)
+    return copied

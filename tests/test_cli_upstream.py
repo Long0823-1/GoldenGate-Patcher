@@ -154,3 +154,90 @@ class BundleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MeasuredIdeaPadTest(unittest.TestCase):
+    """IdeaPad 320 measured 2026-12-29: Tahoe 26.7.5, UHD 620 0x5916,
+    SIP filesystem protections disabled, boot-args without AMFI flag,
+    ESP 97MiB/35MiB free, Tahoe container 254.4GB/219.1GB free."""
+
+    def test_uhd620_5916_classified(self):
+        from ggpatcher import gpu
+        g = gpu.classify(0x8086, 0x5916)
+        self.assertEqual(g.family, "intel-kbl")
+        self.assertEqual(g.name, "Intel UHD Graphics 620")
+        pack = json.loads((ROOT / "packs/gpu/intel-kbl.json").read_text())
+        self.assertIn("8086:5916", pack["device_ids"])
+
+    def test_amfi_missing_detected(self):
+        from ggpatcher import preflight
+        args = preflight.parse_boot_args(
+            "boot-args\t-btleadv darkwake=0 unfairgva=4")
+        self.assertNotEqual(args.get("amfi_get_out_of_my_way"), "1")
+        self.assertTrue(preflight.parse_csrutil(
+            "Filesystem Protections: disabled"))
+        self.assertTrue(preflight.is_tahoe(
+            preflight.parse_sw_vers("ProductVersion:\t26.7.5")))
+
+    def test_plan_fits_measured_container(self):
+        rc, out, _ = run_cli(["plan", "--size-gib", "80", "--disk", "disk0",
+                              "--container", "disk1s1",
+                              "--container-gib", "254",
+                              "--free-gib", "219"])
+        self.assertEqual(rc, 0)
+        self.assertIn("addPartition", out)
+
+    def _fake_efi(self, root):
+        import plistlib
+        efi = Path(root) / "EFI"
+        oc = efi / "OC"
+        (oc / "Drivers").mkdir(parents=True)
+        (oc / "Kexts" / "VirtualSMC.kext" / "Contents" / "MacOS").mkdir(
+            parents=True)
+        (oc / "Kexts" / "AppleIntelCPUPowerManagement.kext").mkdir(
+            parents=True)
+        (oc / "Resources").mkdir()
+        (oc / "Tools").mkdir()
+        (oc / "OpenCore.efi").write_bytes(b"x" * 1000)
+        (oc / "Drivers" / "OpenRuntime.efi").write_bytes(b"x" * 1000)
+        (oc / "Drivers" / "Unused.efi").write_bytes(b"x" * 500000)
+        (oc / "Resources" / "big.bin").write_bytes(b"x" * 500000)
+        (oc / "Tools" / "OpenShell.efi").write_bytes(b"x" * 500000)
+        config = {
+            "Kernel": {"Add": [
+                {"BundlePath": "VirtualSMC.kext", "Enabled": True},
+                {"BundlePath": "AppleIntelCPUPowerManagement.kext",
+                 "Enabled": True}],
+                "Quirks": {}},
+            "UEFI": {"Drivers": [
+                {"Path": "OpenRuntime.efi", "Enabled": True}]},
+            "ACPI": {"Add": []},
+            "Misc": {"Entries": [], "Tools": [
+                {"Path": "OpenShell.efi", "Enabled": True}]},
+            "PlatformInfo": {"Generic": {"SystemSerialNumber": "X"}},
+        }
+        (oc / "config.plist").write_bytes(plistlib.dumps(config))
+        return efi
+
+    def test_slim_separate_tree_and_esp_assessment(self):
+        from ggpatcher import esp
+        with tempfile.TemporaryDirectory() as d:
+            efi = self._fake_efi(d)
+            # 35MiB free like the measured ESP: slim fits, full doesn't
+            # matter -- recommendation stays separate only if slim fits.
+            a = esp.assess_esp(efi, 35 * 1024 * 1024)
+            self.assertTrue(a.separate_fits)
+            self.assertLess(a.slim_bytes, a.full_bytes // 10)
+            tight = esp.assess_esp(efi, 1024)
+            self.assertFalse(tight.separate_fits)
+            self.assertEqual(tight.recommendation, "merge")
+            report = esp.install_separate_config(efi, "intel-kbl", 0x5916,
+                                                 backup=False)
+            gg = efi / "OC-GoldenGate"
+            self.assertTrue((gg / "OpenCore.efi").is_file())
+            self.assertTrue((gg / "Drivers" / "OpenRuntime.efi").is_file())
+            self.assertFalse((gg / "Resources").exists())
+            self.assertFalse((gg / "Tools").exists())
+            self.assertFalse(
+                (gg / "Kexts" / "AppleIntelCPUPowerManagement.kext").exists())
+            self.assertTrue(report.chainload_added)

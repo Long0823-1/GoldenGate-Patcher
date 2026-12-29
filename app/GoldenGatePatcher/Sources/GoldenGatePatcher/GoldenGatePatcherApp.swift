@@ -155,7 +155,7 @@ struct ContentView: View {
             }
 
             HStack {
-                Button("前提チェック") { runCore(["preflight"]) }
+                Button("前提チェック") { runCore(preflightArgs()) }
                 Button("上流チェック") { runCore(["check-upstream"]) }
                 Button("計画を表示") {
                     runCore([isUSB ? "usb" : "install",
@@ -200,7 +200,7 @@ struct ContentView: View {
             Button("インストール", role: .destructive) {
                 // preflight -> plan -> execute, each through the core;
                 // the chain stops unless the core returns rc=0.
-                runCore(["preflight"], then: {
+                runCore(preflightArgs(), then: {
                     runCore(["install", "--options", optionsFile()],
                             then: {
                         runCore(["install", "--options", optionsFile(),
@@ -228,6 +228,14 @@ struct ContentView: View {
                  + "警告: このデバイスの内容は消去されます。"
                  + "デバイス指定は明示必須で、コアが再確認します。")
         }
+    }
+
+    private func preflightArgs() -> [String] {
+        var args = ["preflight", "--config-mode", options.configMode]
+        if !options.espDevice.isEmpty {
+            args += ["--esp-device", options.espDevice]
+        }
+        return args
     }
 
     /// Write the current options as JSON for the core; returns the path.

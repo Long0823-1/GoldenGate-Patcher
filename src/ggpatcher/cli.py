@@ -18,8 +18,10 @@ from . import gpu, plan as plan_mod, preflight, upstream
 from .options import Options
 
 
-def cmd_preflight(_args) -> int:
-    report = preflight.run_preflight()
+def cmd_preflight(args) -> int:
+    report = preflight.run_preflight(
+        esp_device=getattr(args, "esp_device", ""),
+        config_mode=getattr(args, "config_mode", "separate") or "separate")
     print(report.render())
     return 0 if report.ok else 1
 
@@ -225,7 +227,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="ggpatcher")
     sub = ap.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("preflight").set_defaults(fn=cmd_preflight)
+    pf = sub.add_parser("preflight")
+    pf.add_argument("--esp-device", default="",
+                    help="also assess ESP free space for separate mode")
+    pf.add_argument("--config-mode", default="separate",
+                    choices=["separate", "merge"])
+    pf.set_defaults(fn=cmd_preflight)
 
     g = sub.add_parser("gpu")
     g.add_argument("--vendor", required=True)
