@@ -74,6 +74,17 @@ struct ContentView: View {
 
     private var isUSB: Bool { options.mode == "usb" }
 
+    private var installConfirmMessage: String {
+        let mode = options.configMode == "separate"
+            ? "分離。Tahoe側は変更せず OC-GoldenGate を追加"
+            : "マージ。既存configへ統合"
+        return "対象コンテナ: \(options.container)"
+            + "（\(options.partitionName), \(options.sizeGiB) GiB）\n"
+            + "ESP: \(options.espDevice)（方式: \(mode)）\n"
+            + "Tahoe は消えません。書き込みはコアの安全ゲートを"
+            + "通った場合のみ行われます。"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("GoldenGate Patcher").font(.title2).bold()
@@ -201,15 +212,7 @@ struct ContentView: View {
             }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("対象コンテナ: \(options.container)"
-                 + "（\(options.partitionName), \(options.sizeGiB) GiB）\n"
-                 + "ESP: \(options.espDevice)（方式: "
-                 + (options.configMode == "separate"
-                    ? "分離。Tahoe側は変更せず OC-GoldenGate を追加"
-                    : "マージ。既存configへ統合")
-                 + "）\n"
-                 + "Tahoe は消えません。書き込みはコアの安全ゲートを"
-                 + "通った場合のみ行われます。")
+            Text(installConfirmMessage)
         }
         .confirmationDialog(
             "USBインストーラーを作成しますか？",
