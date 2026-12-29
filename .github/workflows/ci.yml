@@ -34,9 +34,9 @@ jobs:
               --esp-device disk0s1 --execute --confirm-container disk5
           test $? -eq 3
       - name: Package app
-        run: ditto -c -k --keepParent dist/GoldenGatePatcher.app \
-               dist/GoldenGatePatcher.app.zip
+        run: ditto -c -k --keepParent dist/GoldenGatePatcher.app dist/GoldenGatePatcher.app.zip
       - uses: actions/upload-artifact@v4
         with:
           name: GoldenGatePatcher-app
           path: dist/GoldenGatePatcher.app.zip
+          if-no-files-found: error
