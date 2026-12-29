@@ -10,7 +10,7 @@ jobs:
           python-version: "3.12"
       - run: python3 -m unittest discover -s tests -v
   app:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build GoldenGatePatcher.app
