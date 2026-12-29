@@ -34,6 +34,10 @@ class Options:
     basesystem: str = ""             # Tahoe BaseSystem.dmg for USB
     work: str = ""                   # assembly work folder
     config_mode: str = "separate"    # separate (recommended) | merge
+    whole_disk: str = "disk0"        # disk holding Tahoe, e.g. disk0
+    tahoe_container: str = ""        # Tahoe APFS container store, disk0s2
+    tahoe_container_gib: int = 0     # 0 = not measured yet
+    tahoe_free_gib: int = 0          # free inside Tahoe's container
 
     def validate(self) -> list[str]:
         problems = []
@@ -49,6 +53,13 @@ class Options:
             problems.append("container must look like diskN")
         if self.esp_device and not PARTITION_RE.fullmatch(self.esp_device):
             problems.append("esp_device must look like diskXsY")
+        if self.whole_disk and not CONTAINER_RE.fullmatch(self.whole_disk):
+            problems.append("whole_disk must look like diskN")
+        if self.tahoe_container and \
+                not PARTITION_RE.fullmatch(self.tahoe_container):
+            problems.append("tahoe_container must look like diskXsY")
+        if self.tahoe_container_gib < 0 or self.tahoe_free_gib < 0:
+            problems.append("tahoe sizes must not be negative")
         if self.usb_device and not CONTAINER_RE.fullmatch(self.usb_device):
             problems.append("usb_device must be a whole disk (diskN)")
         if self.mode == "usb" and not self.usb_device:

@@ -209,11 +209,16 @@ class OptionsCliTest(unittest.TestCase):
                              3)                             # gate: not connected
 
     def test_install_kit_without_capability_refused(self):
+        # Dry run shows the plan plus the gate reason (rc=0, no write);
+        # --execute is refused before any write (rc=3).
         with tempfile.TemporaryDirectory() as d:
             kit = self._kit(d, partition_target=False)
-            self.assertEqual(main(["install", "--kit", kit,
-                                   "--container", "disk5",
-                                   "--esp-device", "disk0s1"]), 3)
+            base = ["install", "--kit", kit, "--container", "disk5",
+                    "--esp-device", "disk0s1"]
+            self.assertEqual(main(base), 0)
+            self.assertEqual(main(base + ["--execute",
+                                          "--confirm-container", "disk5"]),
+                             3)
 
     def test_install_via_options_json(self):
         with tempfile.TemporaryDirectory() as d:

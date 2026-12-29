@@ -38,36 +38,80 @@ kext/ブートファイル + OCLP + hao-runtime による ARM 専用プログラ
 
 ## 現在の状態
 
-**まだ実機インストールは完走していません。** 正直に書きます。
+**インストーラーアプリは実行できる段階です。ただし実機インストールは
+まだ完走していません (実機未検証)。** 正直に書きます。
 
+- GUI アプリ (SwiftUI) がビルドでき、`.app` バンドルとして配布・起動
+  できます (コア同梱、CI で artifact 化)。前提チェック、パーティション
+  計画表示、インストールオプション (モード/サイズ/GPU/config方式
+  分離・マージ/kit/ESP/対象)、USB インストーラー作成 (対象デバイス
+  明示+確認ダイアログ必須)、上流チェックが GUI から動きます。
+- インストール実行は安全ゲート付きです。kit がコンテナ対象モード
+  (`capabilities.partition_target`) を宣言していない、または kit の
+  上流コミット記録が pin と一致しない場合、**書き込み前に rc=3 で
+  停止**し、理由をそのまま表示します。Tahoe を消す経路はありません。
 - LSM 側の方式は VM (QEMU + reims-vgpu) で Golden Gate 27.2.1 の
   インストール完走・デスクトップ到達・Metal 動作まで実証済みです。
-- しかし上流の組立入口 (`golden-assemble.sh` / `golden-image.py`) は
-  **ディスク全体を消去する前提**で、起動中ディスクへの書き込みを拒否します。
-  別パーティションへ入れるには「コンテナ対象モード」の新規実装が要ります。
-  これが本プロジェクトの中心作業です ([ROADMAP.md](ROADMAP.md))。
-- 本リポジトリの現行コードは、その前段として実働する部分です:
-  前提チェック (Tahoe / Intel / SIP・AMFI / 空き容量 / GPU 判定)、
-  パーティション計画の生成、GPU パック定義、USB インストーラ作成の入口、
-  そして**書き込み前に必ず止まる安全ゲート**
-  (kit がコンテナ対象モードに対応していない限り `--execute` は rc=3 で停止)。
+- hao-patcher 側のコンテナ対象モードは、新構成 (Go) への移植作業中
+  です。それが接続・検証されるまで、実機への書き込みは行われません。
 
-## 使い方 (現行)
+### できること / できないこと
 
-Tahoe 上で:
+| できる | できない (未検証・未接続) |
+|---|---|
+| 前提チェック (Tahoe/Intel/SIP/AMFI) と結果表示 | 実機への Golden Gate インストール完走 |
+| 別パーティション計画の生成・表示 (拒否条件付き) | USB インストーラーからの起動・導入完走 |
+| GPU パック判定、config 分離/マージ生成 (テスト済み) | 実 GPU での Metal 動作 (intel-ivb 以外) |
+| USB 作成計画の表示 (デバイス明示+確認必須) | 書き込みを伴う一切の実行 (安全ゲートで停止) |
+| 上流 (hao-patcher/hao-runtime) 更新チェック | |
+
+## 実行手順
+
+### アプリ (.app) をビルドして起動 (macOS / Tahoe 上)
 
 ```sh
-# 前提チェックと GPU 判定 (読み取りのみ)
-python3 -m ggpatcher preflight
-
-# 別パーティション 80GiB へのインストール計画を表示 (書き込みなし)
-python3 -m ggpatcher plan --size-gib 80
-
-# USB インストーラ作成の計画 (書き込みなし。--execute で初めて書く)
-scripts/make-usb.sh --kit /path/to/kit --esp /path/to/EFI
+git clone https://github.com/Long0823-1/GoldenGate-Patcher
+cd GoldenGate-Patcher
+scripts/build-app.sh            # dist/GoldenGatePatcher.app を生成
+open dist/GoldenGatePatcher.app
 ```
 
-`PYTHONPATH=src` を付けるか、`pip install -e .` してください。
+- ビルドには Xcode Command Line Tools (`swift`) が必要です。
+- .app には ggpatcher コアが同梱されるため、pip install は不要です
+  (`python3` はシステムのものを使います)。
+- ad-hoc 署名のみで、Developer ID 署名・公証はしていません。
+  Gatekeeper に止められた場合は右クリック→「開く」で起動してください。
+- CI (macOS) でも同じ .app をビルドし、artifact
+  `GoldenGatePatcher-app` として配布しています。
+
+### GUI の使い方
+
+1. 「前提チェック」で Tahoe / Intel / SIP / AMFI を確認する。
+2. モード (別パーティション / USBインストーラー作成)、サイズ、GPU、
+   config方式 (分離=推奨 / マージ)、kit・ESP・対象コンテナ等を指定する。
+   Tahoe コンテナ容量と空き容量を入れると縮小+追加の計画が表示される
+   (`diskutil apfs list` で測定)。
+3. 「計画を表示」で dry-run 計画と安全ゲートの状態を確認する。
+4. 「インストール」/「USBインストーラーを作成」は確認ダイアログ
+   (対象明示) の後にコアへ渡る。現時点では安全ゲートが書き込み前に
+   停止し、その理由がそのまま表示される。
+5. 「上流チェック」で hao-patcher / hao-runtime の更新有無を確認できる。
+
+### コア CLI のみで実行
+
+```sh
+export PYTHONPATH=src
+python3 -m ggpatcher preflight
+python3 -m ggpatcher plan --size-gib 80 --container-gib 240 --free-gib 120
+python3 -m ggpatcher install --container disk5 --esp-device disk0s1 \
+    --tahoe-container-gib 240 --tahoe-free-gib 120   # dry-run
+python3 -m ggpatcher usb --usb-device disk4          # dry-run
+python3 -m ggpatcher check-upstream                  # 上流更新チェック
+scripts/make-usb.sh --kit /path/to/kit --esp /path/to/EFI \
+    --basesystem /path/to/BaseSystem.dmg             # dry-run
+```
+
+上流追随の仕組みと更新対応手順は [docs/upstream.md](docs/upstream.md)。
 
 ## 構成
 

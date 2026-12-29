@@ -8,7 +8,14 @@
 - [x] fail-closed 安全ゲート (`--execute` は書き込み前に停止)
 - [x] SwiftUI アプリ骨格、USB 作成入口 (dry-run)
 
-## v0.2 コンテナ対象モード
+## v0.2 インストーラーアプリ実行可能段階
+
+- [x] GUI アプリの .app バンドル化 (コア同梱、build-app.sh、CI artifact)
+- [x] GUI から前提チェック / 計画表示 / オプション / USB作成 / 上流チェック
+- [x] 上流追随: upstream-pins.json、check-upstream、週次CIで issue 起票
+- [x] コア CLI 一通りの E2E テスト
+
+## v0.3 コンテナ対象モード
 
 - [x] Patcher 側: 既存 ESP へのマージ (esp.py、冪等・バックアップ付き)
 - [x] Patcher 側: 対象コンテナ検証 (container.py、Tahoe/非空を拒否)
@@ -19,7 +26,7 @@
 - [ ] kit.json へ `capabilities.partition_target` を追加
 - [ ] 隔離ディスクイメージでの組立検証 (実機前に必ず)
 
-## v0.3 実機検証
+## v0.4 実機検証
 
 - [ ] UHD 620 機 (IdeaPad 320 / G83) で別パーティションへ導入、
       OpenCore 選択起動、Metal 動作を実測

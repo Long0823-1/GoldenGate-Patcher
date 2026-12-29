@@ -13,4 +13,30 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - run: swift build --package-path app/GoldenGatePatcher
+      - name: Build GoldenGatePatcher.app
+        run: scripts/build-app.sh dist
+      - name: Verify bundle structure and bundled core
+        run: |
+          APP=dist/GoldenGatePatcher.app
+          test -x "$APP/Contents/MacOS/GoldenGatePatcher"
+          plutil -lint "$APP/Contents/Info.plist"
+          test -f "$APP/Contents/Resources/ggpatcher/__main__.py"
+          test -f "$APP/Contents/Resources/upstream-pins.json"
+          PYTHONPATH="$APP/Contents/Resources" \
+            python3 -m ggpatcher gpu --vendor 0x8086 --device 0x5917
+          PYTHONPATH="$APP/Contents/Resources" \
+            python3 -m ggpatcher plan --size-gib 80 \
+              --container-gib 240 --free-gib 120
+          # The safety gate must stop --execute before any write (rc=3).
+          set +e
+          PYTHONPATH="$APP/Contents/Resources" \
+            python3 -m ggpatcher install --container disk5 \
+              --esp-device disk0s1 --execute --confirm-container disk5
+          test $? -eq 3
+      - name: Package app
+        run: ditto -c -k --keepParent dist/GoldenGatePatcher.app \
+               dist/GoldenGatePatcher.app.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GoldenGatePatcher-app
+          path: dist/GoldenGatePatcher.app.zip

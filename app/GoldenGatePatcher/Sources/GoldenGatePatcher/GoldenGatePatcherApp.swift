@@ -33,6 +33,10 @@ struct InstallOptions: Codable {
     var basesystem: String = ""
     var work: String = ""
     var configMode: String = "separate"
+    var wholeDisk: String = "disk0"
+    var tahoeContainer: String = ""
+    var tahoeContainerGiB: Int = 0
+    var tahoeFreeGiB: Int = 0
 
     enum CodingKeys: String, CodingKey {
         case mode
@@ -47,6 +51,10 @@ struct InstallOptions: Codable {
         case basesystem
         case work
         case configMode = "config_mode"
+        case wholeDisk = "whole_disk"
+        case tahoeContainer = "tahoe_container"
+        case tahoeContainerGiB = "tahoe_container_gib"
+        case tahoeFreeGiB = "tahoe_free_gib"
     }
 }
 
@@ -118,11 +126,26 @@ struct ContentView: View {
                               text: $options.container)
                     TextField("ESPデバイス (例: disk0s1)",
                               text: $options.espDevice)
+                    TextField("Tahoeのディスク (例: disk0)",
+                              text: $options.wholeDisk)
+                    TextField("Tahoeコンテナ (例: disk0s2)",
+                              text: $options.tahoeContainer)
+                    HStack {
+                        Text("Tahoeコンテナ容量 GiB")
+                        TextField("0=未測定", value: $options.tahoeContainerGiB,
+                                  format: .number)
+                    }
+                    HStack {
+                        Text("Tahoe空き容量 GiB")
+                        TextField("0=未測定", value: $options.tahoeFreeGiB,
+                                  format: .number)
+                    }
                 }
             }
 
             HStack {
                 Button("前提チェック") { runCore(["preflight"]) }
+                Button("上流チェック") { runCore(["check-upstream"]) }
                 Button("計画を表示") {
                     runCore([isUSB ? "usb" : "install",
                              "--options", optionsFile()])
@@ -221,6 +244,18 @@ struct ContentView: View {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             process.arguments = ["python3", "-m", "ggpatcher"] + arguments
+            // Prefer the core bundled in the .app (Contents/Resources);
+            // fall back to whatever PYTHONPATH the environment has
+            // (repo checkout during development).
+            if let resources = Bundle.main.resourceURL,
+               FileManager.default.fileExists(
+                   atPath: resources.appendingPathComponent(
+                       "ggpatcher/__main__.py").path) {
+                var env = ProcessInfo.processInfo.environment
+                env["PYTHONPATH"] = resources.path
+                process.environment = env
+                process.currentDirectoryURL = resources
+            }
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe
@@ -236,7 +271,11 @@ struct ContentView: View {
                 text = "実行できませんでした: \(error)"
             }
             DispatchQueue.main.async {
-                output = text + "\n[rc=\(status)]"
+                let entry = "$ ggpatcher "
+                    + arguments.joined(separator: " ")
+                    + "\n" + text + "[rc=\(status)]\n"
+                output = output.hasPrefix("前提チェック")
+                    ? entry : output + "\n" + entry
                 running = false
                 if status == 0 { next?() }
             }

@@ -14,7 +14,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from . import gpu, plan as plan_mod, preflight
+from . import gpu, plan as plan_mod, preflight, upstream
 from .options import Options
 
 
@@ -62,7 +62,9 @@ def _options_from(args) -> Options:
     opts = Options.load(args.options) if getattr(args, "options", "") else Options()
     for field in ("mode", "size_gib", "gpu_family", "kit", "esp_device",
                   "container", "partition_name", "usb_device", "esp_dir",
-                  "basesystem", "work", "config_mode"):
+                  "basesystem", "work", "config_mode", "whole_disk",
+                  "tahoe_container", "tahoe_container_gib",
+                  "tahoe_free_gib"):
         value = getattr(args, field, None)
         if value not in (None, ""):
             setattr(opts, field, value)
@@ -86,6 +88,31 @@ def assemble_command(opts: Options) -> list[str]:
             "--no-cryptex-cache"]
 
 
+def _render_partition_plan(opts: Options) -> bool:
+    """Print the partition plan when Tahoe's sizes are known."""
+    if not (opts.tahoe_container_gib and opts.tahoe_free_gib):
+        print("Partition plan: Tahoe container size / free space not "
+              "given (tahoe_container_gib / tahoe_free_gib), so the "
+              "shrink/addPartition steps cannot be computed yet. "
+              "Measure with: diskutil apfs list")
+        return True
+    disk = plan_mod.DiskState(
+        whole_disk=opts.whole_disk,
+        tahoe_container=opts.tahoe_container or f"{opts.whole_disk}s2",
+        tahoe_container_bytes=opts.tahoe_container_gib * plan_mod.GIB,
+        tahoe_free_bytes=opts.tahoe_free_gib * plan_mod.GIB,
+    )
+    p = plan_mod.make_plan(disk, opts.size_gib, opts.partition_name)
+    print("Partition plan:")
+    for refusal in p.refusals:
+        print(f"  REFUSED: {refusal}")
+    for i, step in enumerate(p.steps, 1):
+        print(f"  {i}. {step}")
+    for cmd in p.commands:
+        print("     $ " + shlex.join(cmd))
+    return p.ok
+
+
 def cmd_install(args) -> int:
     opts = _options_from(args)
     opts.mode = "partition"
@@ -94,40 +121,75 @@ def cmd_install(args) -> int:
         for problem in problems:
             print(f"REFUSED: {problem}", file=sys.stderr)
         return 2
+
+    # Dry runs always show the full plan; the fail-closed gate below
+    # only stops --execute, before any write.
+    plan_ok = _render_partition_plan(opts)
+    print(f"Target container: {opts.container or '(not created yet)'} "
+          f"(partition '{opts.partition_name}', {opts.size_gib}GiB, "
+          f"GPU pack: {opts.gpu_family})")
+    if opts.config_mode == "separate":
+        print(f"Existing ESP: {opts.esp_device or '(unspecified)'} "
+              "(backed up; Tahoe config untouched except one chainload "
+              "entry, Golden Gate gets EFI/OC-GoldenGate/ with its own "
+              "config.plist)")
+    else:
+        print(f"Existing ESP: {opts.esp_device or '(unspecified)'} "
+              "(backed up, then merged; Tahoe keeps booting from it)")
+    print("Assembly command:")
+    print("   $ " + shlex.join(assemble_command(opts)))
+
+    kit = Path(opts.kit) if opts.kit else None
+    gate = []
+    if kit is None or not kit_supports_partition_target(kit):
+        gate.append(
+            "this kit does not declare container-target assembly "
+            "(capabilities.partition_target). The inherited assembly "
+            "erases a whole disk, which would destroy Tahoe.")
+    if kit is not None:
+        gate += upstream.kit_commit_problems(kit, upstream.load_pins())
+    else:
+        gate.append("no kit specified; its upstream commits cannot be "
+                    "verified against upstream-pins.json")
+
+    if not args.execute:
+        for reason in gate:
+            print(f"GATE: --execute would stop: {reason}")
+        print("Dry run. Nothing was written.")
+        return 0 if plan_ok else 1
+
     if not opts.container:
         print("REFUSED: --container <diskN> is required; the target "
               "container is never guessed.", file=sys.stderr)
         return 2
-    if not kit_supports_partition_target(Path(opts.kit)):
-        print("REFUSED: this kit does not declare container-target "
-              "assembly (capabilities.partition_target). The inherited "
-              "assembly erases a whole disk, which would destroy Tahoe. "
-              "Stopping before any write.", file=sys.stderr)
-        return 3
-    print(f"Target container: {opts.container} "
-          f"(partition '{opts.partition_name}', {opts.size_gib}GiB, "
-          f"GPU pack: {opts.gpu_family})")
-    if opts.config_mode == "separate":
-        print(f"Existing ESP: {opts.esp_device} (backed up; Tahoe config "
-              "untouched except one chainload entry, Golden Gate gets "
-              "EFI/OC-GoldenGate/ with its own config.plist)")
-    else:
-        print(f"Existing ESP: {opts.esp_device} "
-              "(backed up, then merged; Tahoe keeps booting from it)")
-    print("Assembly command:")
-    print("   $ " + shlex.join(assemble_command(opts)))
-    if not args.execute:
-        print("Dry run. Nothing was written.")
-        return 0
     if args.confirm_container != opts.container:
         print(f"REFUSED: --confirm-container must repeat the target "
               f"({opts.container}).", file=sys.stderr)
         return 2
+    if gate:
+        for reason in gate:
+            print(f"REFUSED: {reason} Stopping before any write.",
+                  file=sys.stderr)
+        return 3
     print("REFUSED: container-target assembly is validated and planned, "
           "but launching golden-assemble.sh waits until the hao-patcher "
           "ContainerTarget side is connected and verified. "
           "Stopping before any write.", file=sys.stderr)
     return 3
+
+
+def cmd_check_upstream(args) -> int:
+    statuses = upstream.check_upstream(upstream.load_pins())
+    if args.json:
+        print(json.dumps(
+            [{"name": s.name, "repo": s.repo, "pin": s.pin,
+              "head": s.head, "state": s.state, "error": s.error,
+              "commits": s.commits} for s in statuses],
+            indent=1, ensure_ascii=False))
+    else:
+        for status in statuses:
+            print(status.render())
+    return upstream.check_exit_code(statuses)
 
 
 def cmd_usb(args) -> int:
@@ -194,6 +256,10 @@ def main(argv=None) -> int:
         parser.add_argument("--work", default="")
         parser.add_argument("--config-mode", default="",
                             choices=["", "separate", "merge"])
+        parser.add_argument("--whole-disk", default="")
+        parser.add_argument("--tahoe-container", default="")
+        parser.add_argument("--tahoe-container-gib", type=int, default=None)
+        parser.add_argument("--tahoe-free-gib", type=int, default=None)
 
     i = sub.add_parser("install")
     add_options(i)
@@ -206,6 +272,13 @@ def main(argv=None) -> int:
     u.add_argument("--execute", action="store_true")
     u.add_argument("--confirm-device", default="")
     u.set_defaults(fn=cmd_usb)
+
+    c = sub.add_parser("check-upstream",
+                       help="compare hao-patcher / hao-runtime HEADs "
+                            "with upstream-pins.json (rc 0 current, "
+                            "1 update available, 2 cannot check)")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(fn=cmd_check_upstream)
 
     args = ap.parse_args(argv)
     return args.fn(args)

@@ -1,0 +1,53 @@
+name: Upstream check
+# Weekly: compare hao-patcher / hao-runtime HEADs with
+# upstream-pins.json. On update, file an issue (once) -- never
+# auto-update pins, never auto-merge. See docs/upstream.md.
+on:
+  schedule:
+    - cron: "17 3 * * 1"  # Mondays 03:17 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check upstream pins
+        id: check
+        run: |
+          set +e
+          scripts/check-upstream.sh | tee upstream-report.txt
+          echo "rc=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+      - name: File issue on update (deduplicated)
+        if: steps.check.outputs.rc == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="上流更新: hao-patcher / hao-runtime の pin 要対応"
+          EXISTING=$(gh issue list --state open \
+            --search "in:title $TITLE" --json number --jq 'length')
+          if [ "$EXISTING" != "0" ]; then
+            echo "Open issue already exists; not filing a duplicate."
+            exit 0
+          fi
+          {
+            echo "週次チェックで上流 HEAD が pin と一致しませんでした。"
+            echo "自動更新はしません。docs/upstream.md の手順で対応してください"
+            echo "(pin更新 → テスト → kit再構築)。"
+            echo
+            echo '```'
+            cat upstream-report.txt
+            echo '```'
+          } > issue-body.md
+          gh issue create --title "$TITLE" --body-file issue-body.md
+      - name: Report check failure
+        if: steps.check.outputs.rc == '2'
+        run: |
+          echo "::warning::Upstream check could not run (network?);"
+          echo "::warning::pins are unverified, not assumed current."
+          cat upstream-report.txt
