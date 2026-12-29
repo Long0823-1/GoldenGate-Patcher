@@ -71,6 +71,25 @@ struct ContentView: View {
     @State private var pickingKit = false
     @State private var pickingESPDir = false
     @State private var pickingBaseSystem = false
+    @State private var stageStates: [String: String] = [:]
+
+    /// Pipeline stages in order; mirrors ggpatcher.pipeline.
+    private let pipelineStages = [
+        ("preflight", "前提チェック"),
+        ("fetch-inputs", "入力取得 (SHA256検証)"),
+        ("made-on-mac", "made-on-mac生成"),
+        ("payload", "payload生成"),
+        ("kc-link", "Boot KCリンク (管理者)"),
+        ("stage-kit", "kit staging"),
+        ("esp-backup", "ESPバックアップ"),
+        ("assemble", "対象コンテナへ組立 (管理者)"),
+    ]
+    private var pipelineProgress: Double {
+        let done = pipelineStages.filter {
+            ["done", "skipped"].contains(stageStates[$0.0] ?? "")
+        }.count
+        return Double(done) / Double(pipelineStages.count)
+    }
 
     private var isUSB: Bool { options.mode == "usb" }
 
@@ -81,6 +100,8 @@ struct ContentView: View {
         return "対象コンテナ: \(options.container)"
             + "（\(options.partitionName), \(options.sizeGiB) GiB）\n"
             + "ESP: \(options.espDevice)（方式: \(mode)）\n"
+            + "入力取得から組立まで全工程を実行します。"
+            + "管理者パスワードは開始時に1回だけ求められます。\n"
             + "Tahoe は消えません。書き込みはコアの安全ゲートを"
             + "通った場合のみ行われます。"
     }
@@ -114,6 +135,7 @@ struct ContentView: View {
                             .tag(family)
                     }
                 }
+                TextField("作業フォルダ (空=~/gg-build)", text: $options.work)
                 HStack {
                     TextField("kit パス", text: $options.kit)
                     Button("選択…") { pickingKit = true }
@@ -172,6 +194,19 @@ struct ContentView: View {
             }
             .disabled(running)
 
+            if !stageStates.isEmpty {
+                ProgressView(value: pipelineProgress)
+                ForEach(pipelineStages, id: \.0) { stage in
+                    HStack {
+                        Text(stage.1)
+                        Spacer()
+                        Text(stageStates[stage.0] ?? "pending")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                }
+            }
+
             ScrollView {
                 Text(output).font(.system(.body, design: .monospaced))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -198,17 +233,18 @@ struct ContentView: View {
             "Golden Gate をインストールしますか？",
             isPresented: $confirmInstall) {
             Button("インストール", role: .destructive) {
-                // preflight -> plan -> execute, each through the core;
-                // the chain stops unless the core returns rc=0.
-                runCore(preflightArgs(), then: {
-                    runCore(["install", "--options", optionsFile()],
-                            then: {
-                        runCore(["install", "--options", optionsFile(),
-                                 "--execute",
-                                 "--confirm-container",
-                                 options.container])
-                    })
-                })
+                // Full pipeline through the core: fetch -> build ->
+                // KC link -> kit -> ESP backup -> assemble. The core
+                // asks for the admin password once at the start
+                // (macOS system dialog via --elevate); privileged
+                // stages reuse it, ordinary stages run as the user.
+                // Completed stages are skipped, so re-running after
+                // a failure resumes where it stopped.
+                stageStates = [:]
+                runCore(["pipeline", "run",
+                         "--options", optionsFile(),
+                         "--execute", "--elevate",
+                         "--confirm-container", options.container])
             }
             Button("キャンセル", role: .cancel) {}
         } message: {
@@ -227,6 +263,18 @@ struct ContentView: View {
             Text("対象デバイス: \(options.usbDevice)\n"
                  + "警告: このデバイスの内容は消去されます。"
                  + "デバイス指定は明示必須で、コアが再確認します。")
+        }
+    }
+
+    /// Append streamed core output; parse `STAGE <name> <status>`
+    /// progress lines into the stage list / progress bar.
+    private func ingest(_ chunk: String) {
+        output = output.hasPrefix("前提チェック") ? chunk : output + chunk
+        for line in chunk.split(separator: "\n") {
+            let parts = line.split(separator: " ")
+            if parts.count >= 3, parts[0] == "STAGE" {
+                stageStates[String(parts[1])] = String(parts[2])
+            }
         }
     }
 
@@ -270,23 +318,40 @@ struct ContentView: View {
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe
-            var text: String
+            var text = ""
             var status: Int32 = -1
+            // Stream output so stage progress and logs appear live
+            // during the multi-hour pipeline.
+            let handle = pipe.fileHandleForReading
+            let semaphore = DispatchSemaphore(value: 0)
+            handle.readabilityHandler = { fileHandle in
+                let data = fileHandle.availableData
+                if data.isEmpty {
+                    handle.readabilityHandler = nil
+                    semaphore.signal()
+                    return
+                }
+                let chunk = String(data: data, encoding: .utf8) ?? ""
+                text += chunk
+                DispatchQueue.main.async { ingest(chunk) }
+            }
             do {
                 try process.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
+                semaphore.wait()
                 status = process.terminationStatus
-                text = String(data: data, encoding: .utf8) ?? "(no output)"
             } catch {
                 text = "実行できませんでした: \(error)"
             }
             DispatchQueue.main.async {
                 let entry = "$ ggpatcher "
                     + arguments.joined(separator: " ")
-                    + "\n" + text + "[rc=\(status)]\n"
-                output = output.hasPrefix("前提チェック")
-                    ? entry : output + "\n" + entry
+                    + "\n[rc=\(status)]\n"
+                if text.isEmpty || output.hasPrefix("前提チェック") {
+                    output = entry + text
+                } else {
+                    output += entry
+                }
                 running = false
                 if status == 0 { next?() }
             }

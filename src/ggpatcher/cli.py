@@ -14,7 +14,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from . import gpu, plan as plan_mod, preflight, upstream
+from . import gpu, pipeline, plan as plan_mod, preflight, upstream
 from .options import Options
 
 
@@ -180,6 +180,92 @@ def cmd_install(args) -> int:
     return 3
 
 
+def cmd_pipeline(args) -> int:
+    """Full pipeline: fetch -> build -> KC link -> kit -> assemble.
+
+    With --execute --elevate, the admin password is asked once at the
+    start (macOS system dialog); privileged stages (kc-link,
+    assemble) reuse that authorization and ordinary stages drop back
+    to the original user. Completed stages are skipped on re-run.
+    """
+    import os
+    opts = _options_from(args)
+    opts.mode = "partition"
+    work = Path(opts.work or "~/gg-build").expanduser()
+    if args.pipeline_command == "status":
+        return pipeline.run_pipeline(opts, work, execute=False)
+    if args.execute and args.elevate:
+        argv = [sys.executable, "-m", "ggpatcher", "pipeline", "run",
+                "--options", args.options, "--execute",
+                "--confirm-container", args.confirm_container]
+        handled = pipeline.maybe_elevate(opts, work, argv)
+        if handled is not None:
+            return handled
+    return pipeline.run_pipeline(
+        opts, work, execute=args.execute,
+        confirm_container=args.confirm_container,
+        original_user=os.environ.get("GG_ORIGINAL_USER", ""))
+
+
+def cmd_pipeline_stage_kit(args) -> int:
+    """Finalize the staged kit: declarations the safety gate checks."""
+    kit = Path(args.kit)
+    manifest = kit / "kit.json"
+    if not manifest.exists():
+        print(f"REFUSED: staged kit not found: {manifest}. "
+              "stage-kit本体 (hao-patcher plan/kit) の出力が"
+              "必要です。", file=sys.stderr)
+        return 3
+    data = json.loads(manifest.read_text())
+    data.setdefault("capabilities", {})["partition_target"] = True
+    pins = upstream.load_pins()
+    for name in ("hao-patcher", "hao-runtime"):
+        key = name.replace("-", "_") + "_commit"
+        data.setdefault(key, pins.get(name, {}).get("commit", ""))
+    manifest.write_text(json.dumps(data, indent=1, ensure_ascii=False))
+    print(f"kit declarations written: {manifest}")
+    return 0
+
+
+def cmd_pipeline_esp_backup(args) -> int:
+    """Back up the whole ESP tree before assembly touches it."""
+    import subprocess
+    import tarfile
+    work = Path(args.work)
+    out = work / "backup" / "esp-backup.tar"
+    if out.exists():
+        print(f"ESP backup already exists: {out}")
+        return 0
+    mount = subprocess.run(
+        ["diskutil", "info", "-plist", args.esp_device],
+        capture_output=True)
+    if mount.returncode != 0:
+        print(f"REFUSED: ESP {args.esp_device} を確認できません。",
+              file=sys.stderr)
+        return 3
+    import plistlib
+    info = plistlib.loads(mount.stdout)
+    mount_point = info.get("MountPoint", "")
+    if not mount_point:
+        subprocess.run(["diskutil", "mount", args.esp_device],
+                       check=False)
+        mount = subprocess.run(
+            ["diskutil", "info", "-plist", args.esp_device],
+            capture_output=True)
+        info = plistlib.loads(mount.stdout)
+        mount_point = info.get("MountPoint", "")
+    efi = Path(mount_point) / "EFI"
+    if not efi.is_dir():
+        print(f"REFUSED: {efi} がありません。ESP指定を確認して"
+              "ください。", file=sys.stderr)
+        return 3
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(out, "w") as tar:
+        tar.add(efi, arcname="EFI")
+    print(f"ESP backup written: {out}")
+    return 0
+
+
 def cmd_check_upstream(args) -> int:
     statuses = upstream.check_upstream(upstream.load_pins())
     if args.json:
@@ -279,6 +365,28 @@ def main(argv=None) -> int:
     u.add_argument("--execute", action="store_true")
     u.add_argument("--confirm-device", default="")
     u.set_defaults(fn=cmd_usb)
+
+    pl = sub.add_parser(
+        "pipeline",
+        help="full install pipeline (fetch/build/KC link/kit/assemble);"
+             " --execute --elevate asks the admin password once")
+    pl_sub = pl.add_subparsers(dest="pipeline_command", required=True)
+    for name in ("run", "status"):
+        pp = pl_sub.add_parser(name)
+        add_options(pp)
+        pp.add_argument("--execute", action="store_true")
+        pp.add_argument("--elevate", action="store_true",
+                        help="ask the admin password once at the start")
+        pp.add_argument("--confirm-container", default="")
+        pp.set_defaults(fn=cmd_pipeline)
+    sk = pl_sub.add_parser("stage-kit")
+    sk.add_argument("--work", required=True)
+    sk.add_argument("--kit", required=True)
+    sk.set_defaults(fn=cmd_pipeline_stage_kit)
+    eb = pl_sub.add_parser("esp-backup")
+    eb.add_argument("--work", required=True)
+    eb.add_argument("--esp-device", required=True)
+    eb.set_defaults(fn=cmd_pipeline_esp_backup)
 
     c = sub.add_parser("check-upstream",
                        help="compare hao-patcher / hao-runtime HEADs "

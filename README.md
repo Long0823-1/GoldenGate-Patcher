@@ -46,10 +46,19 @@ kext/ブートファイル + OCLP + hao-runtime による ARM 専用プログラ
   計画表示、インストールオプション (モード/サイズ/GPU/config方式
   分離・マージ/kit/ESP/対象)、USB インストーラー作成 (対象デバイス
   明示+確認ダイアログ必須)、上流チェックが GUI から動きます。
-- インストール実行は安全ゲート付きです。kit がコンテナ対象モード
-  (`capabilities.partition_target`) を宣言していない、または kit の
-  上流コミット記録が pin と一致しない場合、**書き込み前に rc=3 で
-  停止**し、理由をそのまま表示します。Tahoe を消す経路はありません。
+- GUI の「インストール」は全工程パイプラインを実行します: 前提
+  チェック → 入力取得 (SHA256検証) → made-on-mac生成 → payload生成
+  → Boot KCリンク → kit staging → ESPバックアップ → 対象コンテナへ
+  組立。**管理者パスワードは開始時に1回だけ** macOS のシステム
+  ダイアログで求められます (パスワードはアプリが受け取らず保存も
+  しません)。特権段階 (KCリンク・組立) はその認可で実行し、通常
+  段階は元ユーザで実行されます。進捗バーと段階ログが表示され、
+  失敗時は段階名と理由が出て、再実行でその段階から再開します
+  (完了済み段階はスキップ)。
+- 安全ゲートは維持されます。対象コンテナは明示確認必須、kit が
+  コンテナ対象モード (`capabilities.partition_target`) を宣言して
+  いない、または上流コミット記録が pin と一致しない場合、組立前に
+  rc=3 で停止します。Tahoe を消す経路はありません。
 - LSM 側の方式は VM (QEMU + reims-vgpu) で Golden Gate 27.2.1 の
   インストール完走・デスクトップ到達・Metal 動作まで実証済みです。
 - hao-patcher 側のコンテナ対象モードは、新構成 (Go) への移植作業中
@@ -62,7 +71,8 @@ kext/ブートファイル + OCLP + hao-runtime による ARM 専用プログラ
 | 前提チェック (Tahoe/Intel/SIP/AMFI) と結果表示 | 実機への Golden Gate インストール完走 |
 | 別パーティション計画の生成・表示 (拒否条件付き) | USB インストーラーからの起動・導入完走 |
 | GPU パック判定、config 分離/マージ生成 (テスト済み) | 実 GPU での Metal 動作 (intel-ivb 以外) |
-| USB 作成計画の表示 (デバイス明示+確認必須) | 書き込みを伴う一切の実行 (安全ゲートで停止) |
+| USB 作成計画の表示 (デバイス明示+確認必須) | GUI での実機インストール完走 (未検証) |
+| 全工程パイプライン (入力取得〜組立、再開付き) | |
 | 上流 (hao-patcher/hao-runtime) 更新チェック | |
 
 ## 実行手順
@@ -92,9 +102,11 @@ open dist/GoldenGatePatcher.app
    Tahoe コンテナ容量と空き容量を入れると縮小+追加の計画が表示される
    (`diskutil apfs list` で測定)。
 3. 「計画を表示」で dry-run 計画と安全ゲートの状態を確認する。
-4. 「インストール」/「USBインストーラーを作成」は確認ダイアログ
-   (対象明示) の後にコアへ渡る。現時点では安全ゲートが書き込み前に
-   停止し、その理由がそのまま表示される。
+4. 「インストール」は確認ダイアログ (対象明示) の後、全工程
+   パイプラインを開始する。管理者パスワードは開始時に1回だけ
+   求められる。数時間かかる工程 (入力取得・donor生成) があるため、
+   進捗バーと段階ログで状態を確認できる。失敗したら原因を直して
+   再実行すれば、完了済み段階を飛ばして再開する。
 5. 「上流チェック」で hao-patcher / hao-runtime の更新有無を確認できる。
 
 ### コア CLI のみで実行
@@ -106,6 +118,9 @@ python3 -m ggpatcher plan --size-gib 80 --container-gib 240 --free-gib 120
 python3 -m ggpatcher install --container disk5 --esp-device disk0s1 \
     --tahoe-container-gib 240 --tahoe-free-gib 120   # dry-run
 python3 -m ggpatcher usb --usb-device disk4          # dry-run
+python3 -m ggpatcher pipeline status --options opts.json   # 段階状態
+python3 -m ggpatcher pipeline run --options opts.json \
+    --execute --elevate --confirm-container disk1    # 全工程 (認可1回)
 python3 -m ggpatcher check-upstream                  # 上流更新チェック
 scripts/make-usb.sh --kit /path/to/kit --esp /path/to/EFI \
     --basesystem /path/to/BaseSystem.dmg             # dry-run
