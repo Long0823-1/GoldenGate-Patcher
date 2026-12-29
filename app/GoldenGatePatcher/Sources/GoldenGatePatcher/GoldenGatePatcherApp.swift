@@ -1,9 +1,15 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// GoldenGate Patcher: installs macOS 27 (Golden Gate) into a separate
-/// partition beside Tahoe on an Intel PC. The app is a front end; all
-/// checks, planning and the fail-closed write gate live in the ggpatcher
-/// Python core, which the app invokes and whose output it shows verbatim.
+/// partition beside Tahoe on an Intel PC, or builds a USB installer.
+///
+/// The app is only a front end. It collects install options, writes them
+/// as JSON, and hands them to the ggpatcher Python core
+/// (`python3 -m ggpatcher install|usb --options <file>`). All checks,
+/// planning and the fail-closed write gate live in the core; the GUI has
+/// no write path of its own, and core output (including refusals) is
+/// shown verbatim.
 @main
 struct GoldenGatePatcherApp: App {
     var body: some Scene {
@@ -13,48 +19,217 @@ struct GoldenGatePatcherApp: App {
     }
 }
 
+/// Mirror of ggpatcher.options.Options; keys match the core JSON schema.
+struct InstallOptions: Codable {
+    var mode: String = "partition"
+    var sizeGiB: Int = 80
+    var gpuFamily: String = "auto"
+    var kit: String = ""
+    var espDevice: String = ""
+    var container: String = ""
+    var partitionName: String = "Golden Gate"
+    var usbDevice: String = ""
+    var espDir: String = ""
+    var basesystem: String = ""
+    var work: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case sizeGiB = "size_gib"
+        case gpuFamily = "gpu_family"
+        case kit
+        case espDevice = "esp_device"
+        case container
+        case partitionName = "partition_name"
+        case usbDevice = "usb_device"
+        case espDir = "esp_dir"
+        case basesystem
+        case work
+    }
+}
+
+let gpuFamilies = ["auto", "intel-ivb", "intel-skl", "intel-kbl",
+                   "intel-cfl", "amd-polaris", "amd-vega", "amd-navi",
+                   "generic-software"]
+
 struct ContentView: View {
+    @State private var options = InstallOptions()
     @State private var output = "前提チェックを実行してください。"
-    @State private var sizeGiB = 80.0
+    @State private var running = false
+    @State private var confirmInstall = false
+    @State private var confirmUSB = false
+    @State private var pickingKit = false
+    @State private var pickingESPDir = false
+    @State private var pickingBaseSystem = false
+
+    private var isUSB: Bool { options.mode == "usb" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("GoldenGate Patcher").font(.title2).bold()
             Text("Tahoe とは別パーティションへ Golden Gate をインストールします。Tahoe は消しません。")
-            HStack {
-                Text("サイズ: \(Int(sizeGiB)) GiB")
-                Slider(value: $sizeGiB, in: 60...200, step: 10)
+
+            Picker("モード", selection: $options.mode) {
+                Text("このMacへ別パーティション").tag("partition")
+                Text("USBインストーラー作成").tag("usb")
             }
-            HStack {
-                Button("前提チェック") { run(["preflight"]) }
-                Button("計画を表示") {
-                    run(["plan", "--size-gib", String(Int(sizeGiB)),
-                         "--container-gib", "0", "--free-gib", "0"])
+            .pickerStyle(.segmented)
+
+            Form {
+                HStack {
+                    Text("パーティションサイズ: \(options.sizeGiB) GiB")
+                    Slider(value: Binding(
+                        get: { Double(options.sizeGiB) },
+                        set: { options.sizeGiB = Int($0) }),
+                        in: 60...200, step: 10)
+                }
+                Picker("GPUパック", selection: $options.gpuFamily) {
+                    ForEach(gpuFamilies, id: \.self) { family in
+                        Text(family == "auto" ? "自動判定" : family)
+                            .tag(family)
+                    }
+                }
+                HStack {
+                    TextField("kit パス", text: $options.kit)
+                    Button("選択…") { pickingKit = true }
+                }
+                if isUSB {
+                    TextField("USBデバイス (例: disk4)",
+                              text: $options.usbDevice)
+                    HStack {
+                        TextField("EFI フォルダ", text: $options.espDir)
+                        Button("選択…") { pickingESPDir = true }
+                    }
+                    HStack {
+                        TextField("BaseSystem.dmg",
+                                  text: $options.basesystem)
+                        Button("選択…") { pickingBaseSystem = true }
+                    }
+                } else {
+                    TextField("パーティション名",
+                              text: $options.partitionName)
+                    TextField("対象コンテナ (例: disk5)",
+                              text: $options.container)
+                    TextField("ESPデバイス (例: disk0s1)",
+                              text: $options.espDevice)
                 }
             }
+
+            HStack {
+                Button("前提チェック") { runCore(["preflight"]) }
+                Button("計画を表示") {
+                    runCore([isUSB ? "usb" : "install",
+                             "--options", optionsFile()])
+                }
+                Spacer()
+                if isUSB {
+                    Button("USBインストーラーを作成") { confirmUSB = true }
+                        .disabled(options.usbDevice.isEmpty)
+                } else {
+                    Button("インストール") { confirmInstall = true }
+                        .disabled(options.container.isEmpty)
+                }
+            }
+            .disabled(running)
+
             ScrollView {
                 Text(output).font(.system(.body, design: .monospaced))
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
             }
         }
         .padding()
-        .frame(minWidth: 560, minHeight: 420)
+        .frame(minWidth: 640, minHeight: 560)
+        .fileImporter(isPresented: $pickingKit,
+                      allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result { options.kit = url.path }
+        }
+        .fileImporter(isPresented: $pickingESPDir,
+                      allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result { options.espDir = url.path }
+        }
+        .fileImporter(isPresented: $pickingBaseSystem,
+                      allowedContentTypes: [.data]) { result in
+            if case .success(let url) = result {
+                options.basesystem = url.path
+            }
+        }
+        .confirmationDialog(
+            "Golden Gate をインストールしますか？",
+            isPresented: $confirmInstall) {
+            Button("インストール", role: .destructive) {
+                // preflight -> plan -> execute, each through the core;
+                // the chain stops unless the core returns rc=0.
+                runCore(["preflight"], then: {
+                    runCore(["install", "--options", optionsFile()],
+                            then: {
+                        runCore(["install", "--options", optionsFile(),
+                                 "--execute",
+                                 "--confirm-container",
+                                 options.container])
+                    })
+                })
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("対象コンテナ: \(options.container)"
+                 + "（\(options.partitionName), \(options.sizeGiB) GiB）\n"
+                 + "ESP: \(options.espDevice)（バックアップ後にマージ）\n"
+                 + "Tahoe は消えません。書き込みはコアの安全ゲートを"
+                 + "通った場合のみ行われます。")
+        }
+        .confirmationDialog(
+            "USBインストーラーを作成しますか？",
+            isPresented: $confirmUSB) {
+            Button("作成", role: .destructive) {
+                runCore(["usb", "--options", optionsFile(),
+                         "--execute",
+                         "--confirm-device", options.usbDevice])
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("対象デバイス: \(options.usbDevice)\n"
+                 + "警告: このデバイスの内容は消去されます。"
+                 + "デバイス指定は明示必須で、コアが再確認します。")
+        }
     }
 
-    private func run(_ arguments: [String]) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", "-m", "ggpatcher"] + arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            output = String(data: data, encoding: .utf8) ?? "(no output)"
-        } catch {
-            output = "実行できませんでした: \(error)"
+    /// Write the current options as JSON for the core; returns the path.
+    private func optionsFile() -> String {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ggpatcher-options.json")
+        if let data = try? JSONEncoder().encode(options) {
+            try? data.write(to: url)
+        }
+        return url.path
+    }
+
+    private func runCore(_ arguments: [String],
+                         then next: (() -> Void)? = nil) {
+        running = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["python3", "-m", "ggpatcher"] + arguments
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            var text: String
+            var status: Int32 = -1
+            do {
+                try process.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                status = process.terminationStatus
+                text = String(data: data, encoding: .utf8) ?? "(no output)"
+            } catch {
+                text = "実行できませんでした: \(error)"
+            }
+            DispatchQueue.main.async {
+                output = text + "\n[rc=\(status)]"
+                running = false
+                if status == 0 { next?() }
+            }
         }
     }
 }

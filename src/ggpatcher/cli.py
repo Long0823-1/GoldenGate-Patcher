@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from . import gpu, plan as plan_mod, preflight
+from .options import Options
 
 
 def cmd_preflight(_args) -> int:
@@ -57,23 +58,99 @@ def kit_supports_partition_target(kit: Path) -> bool:
     return bool(data.get("capabilities", {}).get("partition_target"))
 
 
+def _options_from(args) -> Options:
+    opts = Options.load(args.options) if getattr(args, "options", "") else Options()
+    for field in ("mode", "size_gib", "gpu_family", "kit", "esp_device",
+                  "container", "partition_name", "usb_device", "esp_dir",
+                  "basesystem", "work"):
+        value = getattr(args, field, None)
+        if value not in (None, ""):
+            setattr(opts, field, value)
+    return opts
+
+
+def assemble_command(opts: Options) -> list[str]:
+    """The golden-assemble.sh invocation for container-target mode.
+
+    Defined here so the GUI, the CLI and the tests all show the exact
+    same command. --container/--confirm-container/--esp are the
+    hao-patcher ContainerTarget interface; until that side is connected
+    and verified, this command is displayed, never run.
+    """
+    kit = opts.kit or "<kit>"
+    work = opts.work or "<work>"
+    return ["sh", f"{kit}/assembly-source/golden-assemble.sh", kit, work,
+            "--container", opts.container,
+            "--confirm-container", opts.container,
+            "--esp", opts.esp_device,
+            "--no-cryptex-cache"]
+
+
 def cmd_install(args) -> int:
-    if not args.execute:
-        print("Dry run. Re-run with --execute --confirm-partition <diskXsY> "
-              "to write. Nothing was written.")
-        return 0
-    if not args.confirm_partition:
-        print("REFUSED: --confirm-partition <diskXsY> is required; "
-              "the target partition is never guessed.", file=sys.stderr)
+    opts = _options_from(args)
+    opts.mode = "partition"
+    problems = opts.validate()
+    if problems:
+        for problem in problems:
+            print(f"REFUSED: {problem}", file=sys.stderr)
         return 2
-    if not kit_supports_partition_target(Path(args.kit)):
+    if not opts.container:
+        print("REFUSED: --container <diskN> is required; the target "
+              "container is never guessed.", file=sys.stderr)
+        return 2
+    if not kit_supports_partition_target(Path(opts.kit)):
         print("REFUSED: this kit does not declare container-target "
               "assembly (capabilities.partition_target). The inherited "
               "assembly erases a whole disk, which would destroy Tahoe. "
               "Stopping before any write.", file=sys.stderr)
         return 3
-    print("Container-target assembly is not implemented yet "
-          "(see ROADMAP.md). Stopping before any write.", file=sys.stderr)
+    print(f"Target container: {opts.container} "
+          f"(partition '{opts.partition_name}', {opts.size_gib}GiB, "
+          f"GPU pack: {opts.gpu_family})")
+    print(f"Existing ESP: {opts.esp_device} "
+          "(backed up, then merged; Tahoe keeps booting from it)")
+    print("Assembly command:")
+    print("   $ " + shlex.join(assemble_command(opts)))
+    if not args.execute:
+        print("Dry run. Nothing was written.")
+        return 0
+    if args.confirm_container != opts.container:
+        print(f"REFUSED: --confirm-container must repeat the target "
+              f"({opts.container}).", file=sys.stderr)
+        return 2
+    print("REFUSED: container-target assembly is validated and planned, "
+          "but launching golden-assemble.sh waits until the hao-patcher "
+          "ContainerTarget side is connected and verified. "
+          "Stopping before any write.", file=sys.stderr)
+    return 3
+
+
+def cmd_usb(args) -> int:
+    opts = _options_from(args)
+    opts.mode = "usb"
+    problems = opts.validate()
+    if problems:
+        for problem in problems:
+            print(f"REFUSED: {problem}", file=sys.stderr)
+        return 2
+    print(f"USB target device: {opts.usb_device} "
+          "(explicitly selected; its contents would be erased)")
+    print("Installer image command:")
+    print("   $ " + shlex.join(
+        ["scripts/make-usb.sh", "--kit", opts.kit or "<kit>",
+         "--esp", opts.esp_dir or "<EFI>",
+         "--basesystem", opts.basesystem or "<BaseSystem.dmg>"]))
+    if not args.execute:
+        print("Dry run. Nothing was written.")
+        return 0
+    if args.confirm_device != opts.usb_device:
+        print(f"REFUSED: --confirm-device must repeat the target "
+              f"({opts.usb_device}).", file=sys.stderr)
+        return 2
+    print("REFUSED: USB image creation is validated and planned, but "
+          "writing to the device waits until the container-target "
+          "assembly it boots into is connected and verified. "
+          "Stopping before any write.", file=sys.stderr)
     return 3
 
 
@@ -97,11 +174,31 @@ def main(argv=None) -> int:
     p.add_argument("--unallocated-gib", type=int, default=0)
     p.set_defaults(fn=cmd_plan)
 
+    def add_options(parser):
+        parser.add_argument("--options", default="",
+                            help="JSON options file (the GUI writes this)")
+        parser.add_argument("--size-gib", type=int, default=None)
+        parser.add_argument("--gpu-family", default="")
+        parser.add_argument("--kit", default="")
+        parser.add_argument("--esp-device", default="")
+        parser.add_argument("--container", default="")
+        parser.add_argument("--partition-name", default="")
+        parser.add_argument("--usb-device", default="")
+        parser.add_argument("--esp-dir", default="")
+        parser.add_argument("--basesystem", default="")
+        parser.add_argument("--work", default="")
+
     i = sub.add_parser("install")
-    i.add_argument("--kit", required=True)
+    add_options(i)
     i.add_argument("--execute", action="store_true")
-    i.add_argument("--confirm-partition", default="")
+    i.add_argument("--confirm-container", default="")
     i.set_defaults(fn=cmd_install)
+
+    u = sub.add_parser("usb")
+    add_options(u)
+    u.add_argument("--execute", action="store_true")
+    u.add_argument("--confirm-device", default="")
+    u.set_defaults(fn=cmd_usb)
 
     args = ap.parse_args(argv)
     return args.fn(args)

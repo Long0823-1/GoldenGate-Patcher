@@ -29,3 +29,23 @@ VM 向けに実証済みの Golden Gate インストール方式を、実機向�
 4. **USB 経路** ([usb.md](usb.md)): ARM-Support の
    pack-installer-image (ESP + GGRECOVERY + GGKIT) を流用し、
    Recovery 内から内蔵ディスクの別パーティションへ入れる。
+
+## 参考リポジトリ
+
+- [Long0823-1/hao-patcher](https://github.com/Long0823-1/hao-patcher) —
+  組立本体。コンテナ対象モード (ContainerTarget) はこのフォークへ実装し、
+  本リポジトリは `--container/--confirm-container/--esp` で呼ぶ。
+- [lythka/hao-runtime](https://github.com/lythka/hao-runtime) —
+  ARM 専用プログラム変換の実体。kit に payload として入る。
+- [lzhoang2801/OpCore-Simplify](https://github.com/lzhoang2801/OpCore-Simplify) —
+  実機ハードウェア判定と OpenCore EFI 生成の参考。iGPU プロパティ値
+  (`AAPL,ig-platform-id` 等) は `Scripts/config_prodigy.py` を参照した。
+  差分: OpCore-Simplify は EFI を新規生成するが、本プロジェクトは
+  Tahoe が起動している既存 ESP をバックアップしてマージする
+  (`src/ggpatcher/esp.py`)。既存の ig-platform-id は上書きしない。
+
+## GUI とコアの境界
+
+SwiftUI アプリはオプション収集と確認ダイアログだけを持ち、オプションを
+JSON (`ggpatcher.options.Options`) でコアへ渡す。書き込み経路はコアの
+`install` / `usb` コマンドのみで、安全ゲートの拒否理由はそのまま表示する。

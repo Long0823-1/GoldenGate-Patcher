@@ -10,6 +10,9 @@
 
 ## v0.2 コンテナ対象モード
 
+- [x] Patcher 側: 既存 ESP へのマージ (esp.py、冪等・バックアップ付き)
+- [x] Patcher 側: 対象コンテナ検証 (container.py、Tahoe/非空を拒否)
+- [x] Patcher 側: install/usb コマンドと options JSON、GUI オプション画面
 - [ ] hao-patcher フォークへ対象束縛の書き換え
       (全体ディスク → 指定 APFS コンテナ、docs/partition.md)
 - [ ] レイアウト段を既存コンテナ前提へ変更

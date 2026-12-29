@@ -73,7 +73,11 @@ scripts/make-usb.sh --kit /path/to/kit --esp /path/to/EFI
 
 ```
 GoldenGate Patcher.app (SwiftUI, Tahoe 上で実行)
-  └─ ggpatcher コア (Python): preflight / plan / GPU 判定 / 安全ゲート
+  │  モード選択 (別パーティション / USB作成)、サイズ、GPUパック、
+  │  kit・ESP・対象コンテナ等のオプション画面。確認ダイアログ付き。
+  │  オプションは JSON でコアへ渡すだけ (GUI 独自の書き込み経路なし)
+  └─ ggpatcher コア (Python): preflight / plan / GPU 判定 / ESP マージ /
+     コンテナ検証 / 安全ゲート
        ├─ kit 組立: ARM-Support の fetch-inputs / build-installer-kit を流用
        ├─ 組立本体: hao-patcher の golden-assemble (コンテナ対象モードを追加予定)
        └─ USB: ARM-Support の pack-installer-image (ESP+Recovery+kit) を流用
@@ -82,7 +86,9 @@ GoldenGate Patcher.app (SwiftUI, Tahoe 上で実行)
 依存リポジトリ (フォーク):
 
 - [Long0823-1/Linux-Subsystem-for-macOS-ARM-Support](https://github.com/Long0823-1/Linux-Subsystem-for-macOS-ARM-Support) — 本プロジェクトの母体。kit 組立・Recovery 入口・USB 像詰め込み
-- [Long0823-1/hao-patcher](https://github.com/Long0823-1/hao-patcher) — Golden Gate を Intel で起動するパッチ方式 (上流 lythka/hao-patcher、hao-runtime)
+- [Long0823-1/hao-patcher](https://github.com/Long0823-1/hao-patcher) — Golden Gate を Intel で起動するパッチ方式 (上流 lythka/hao-patcher)。組立本体 golden-assemble のコンテナ対象モードはここへ実装する
+- [lythka/hao-runtime](https://github.com/lythka/hao-runtime) — ARM 専用プログラム変換の実体 (x86_64 launch stub + HaoExec kext)。鮮度は kit 組立時に upstream HEAD と照合する
+- [lzhoang2801/OpCore-Simplify](https://github.com/lzhoang2801/OpCore-Simplify) — 実機ハードウェア判定と OpenCore EFI 生成の参考 (iGPU の AAPL,ig-platform-id 等の値はこちらを参照)。ただし本プロジェクトは既存 EFI を作り直さず、Tahoe が起動している既存 config へマージする点が差分
 - OpenCore / OpenCore Legacy Patcher (Dortania)
 
 ## 注意
