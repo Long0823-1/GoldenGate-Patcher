@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "family": "amd-navi",
+ "kind": "gpu",
+ "description": "AMD Radeon RX 5500/5700 (Navi, RDNA1)",
+ "status": "unverified",
+ "oclp_patchsets": [
+  "AMD Navi"
+ ],
+ "phase": "installer",
+ "note": "Tahoe native AMD driver donor; RDNA2+ is not driven by Tahoe and is out of scope."
+}

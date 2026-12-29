@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "family": "amd-polaris",
+ "kind": "gpu",
+ "description": "AMD Radeon RX 560/570/580 (Polaris)",
+ "status": "unverified",
+ "oclp_patchsets": [
+  "AMD Polaris"
+ ],
+ "phase": "installer",
+ "note": "Tahoe native AMD driver donor; RX 570 first test target."
+}

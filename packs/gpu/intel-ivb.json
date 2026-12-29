@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "family": "intel-ivb",
+ "kind": "gpu",
+ "description": "Intel HD Graphics 4000 (Ivy Bridge)",
+ "status": "proven",
+ "oclp_patchsets": [
+  "Intel Ivy Bridge"
+ ],
+ "phase": "installer",
+ "note": "hao-patcher upstream pack intel-hd4000 + metal-3802/metal27 recipes, proven on MacBookPro9,2."
+}

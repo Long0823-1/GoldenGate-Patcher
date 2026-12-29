@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "family": "intel-cfl",
+ "kind": "gpu",
+ "description": "Intel UHD/Iris Plus Graphics (Coffee/Comet Lake)",
+ "status": "unverified",
+ "oclp_patchsets": [
+  "Intel Coffee Lake"
+ ],
+ "phase": "installer",
+ "note": "Requires new hao GPUS vocabulary 'intel-cfl' upstream first; Tahoe drives these natively, donor path expected."
+}

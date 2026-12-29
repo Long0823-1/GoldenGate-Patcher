@@ -1,0 +1,10 @@
+{
+ "format": 1,
+ "family": "generic-software",
+ "kind": "gpu",
+ "description": "Software rendering fallback",
+ "status": "fallback",
+ "oclp_patchsets": [],
+ "phase": "installer",
+ "note": "hao generic profile: no GPU pack, WindowServer software rendering. Always available."
+}

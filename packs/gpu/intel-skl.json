@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "family": "intel-skl",
+ "kind": "gpu",
+ "description": "Intel HD/Iris Graphics (Skylake)",
+ "status": "unverified",
+ "oclp_patchsets": [
+  "Intel Skylake"
+ ],
+ "phase": "installer",
+ "note": "Tahoe donor kexts via OCLP patchset; Darwin 27 Metal routing unverified."
+}

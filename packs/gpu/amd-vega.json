@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "family": "amd-vega",
+ "kind": "gpu",
+ "description": "AMD Radeon RX Vega / VII",
+ "status": "unverified",
+ "oclp_patchsets": [
+  "AMD Vega"
+ ],
+ "phase": "installer",
+ "note": "Tahoe native AMD driver donor."
+}
