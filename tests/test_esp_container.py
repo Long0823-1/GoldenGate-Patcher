@@ -288,16 +288,39 @@ class SeparateConfigTest(unittest.TestCase):
         self.assertEqual(len(report.disabled_kexts), 2)    # AICPM off
 
     def test_chainload_entry_idempotent(self):
-        merged, added = esp.add_chainload_entry(tahoe_config())
+        # Entries take device paths; a relative file path returns
+        # straight to the picker (IdeaPad 320, 2026-12-30).
+        dev = esp.chainload_device_path(
+            2, "A602F884-CE3C-4431-BB59-2C712E8074CA",
+            555745280, 103809024)
+        self.assertEqual(
+            dev,
+            r"PciRoot(0x0)/Pci(0x17,0x0)/Sata(0x0,0xFFFF,0x0)"
+            r"/HD(2,GPT,A602F884-CE3C-4431-BB59-2C712E8074CA,"
+            r"0x109000,0x31800)/\EFI\OC-GoldenGate\OpenCore.efi")
+        merged, added = esp.add_chainload_entry(tahoe_config(), dev)
         self.assertTrue(added)
         entry = merged["Misc"]["Entries"][0]
-        self.assertEqual(entry["Path"], "EFI\\OC-GoldenGate\\OpenCore.efi")
-        again, added_again = esp.add_chainload_entry(merged)
+        self.assertEqual(entry["Path"], dev)
+        self.assertIn(esp.BLESS_OVERRIDE_PATH,
+                      merged["Misc"]["BlessOverride"])
+        again, added_again = esp.add_chainload_entry(merged, dev)
         self.assertFalse(added_again)
         self.assertEqual(len(again["Misc"]["Entries"]), 1)
 
+    def test_chainload_legacy_relative_entry_rewritten(self):
+        config = tahoe_config()
+        config.setdefault("Misc", {})["Entries"] = [{
+            "Name": "Golden Gate", "Path": esp.CHAINLOAD_PATH,
+            "Enabled": True}]
+        dev = esp.chainload_device_path(2, "GUID", 512, 512)
+        merged, changed = esp.add_chainload_entry(config, dev)
+        self.assertTrue(changed)
+        self.assertEqual(merged["Misc"]["Entries"][0]["Path"], dev)
+
     def test_gg_config_has_no_chainload_to_itself(self):
-        with_entry, _ = esp.add_chainload_entry(tahoe_config())
+        with_entry, _ = esp.add_chainload_entry(
+            tahoe_config(), esp.chainload_device_path(2, "G", 512, 512))
         gg, _ = esp.make_golden_gate_config(with_entry, "intel-kbl")
         self.assertEqual(gg["Misc"]["Entries"], [])
 
@@ -308,7 +331,10 @@ class SeparateConfigTest(unittest.TestCase):
             (efi / "OC" / "OpenCore.efi").write_bytes(b"oc")
             (efi / "OC" / "config.plist").write_bytes(
                 plistlib.dumps(tahoe_config()))
-            report = esp.install_separate_config(efi, "intel-kbl", 0x5917)
+            report = esp.install_separate_config(
+                efi, "intel-kbl", 0x5917,
+                esp_device_path=esp.chainload_device_path(
+                    2, "GUID", 512, 512))
             self.assertTrue(report.copied_oc_tree)
             self.assertTrue(report.chainload_added)
             self.assertTrue(Path(report.backup).is_dir())
@@ -322,7 +348,10 @@ class SeparateConfigTest(unittest.TestCase):
             self.assertFalse(any(e["BundlePath"] == "HaoExec.kext"
                                  for e in tahoe["Kernel"]["Add"]))
             # Re-run: no duplicate entry, tree not recopied.
-            report2 = esp.install_separate_config(efi, "intel-kbl", 0x5917)
+            report2 = esp.install_separate_config(
+                efi, "intel-kbl", 0x5917,
+                esp_device_path=esp.chainload_device_path(
+                    2, "GUID", 512, 512))
             self.assertFalse(report2.copied_oc_tree)
             self.assertFalse(report2.chainload_added)
 

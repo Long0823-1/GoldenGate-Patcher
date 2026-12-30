@@ -287,7 +287,28 @@ def merge_config_file(config_path: Path, gpu_family: str = "generic-software",
 # --- separate mode -----------------------------------------------------
 
 GG_OC_DIR = "OC-GoldenGate"
+# Legacy relative path. OpenCore Misc>Entries take *device paths*, not
+# file paths: an entry with this value shows in the picker but
+# selecting it returns straight to the picker (measured on IdeaPad
+# 320, 2026-12-30). Kept only to recognise and rewrite old entries.
 CHAINLOAD_PATH = "EFI\\OC-GoldenGate\\OpenCore.efi"
+BLESS_OVERRIDE_PATH = "\\EFI\\OC-GoldenGate\\OpenCore.efi"
+
+
+def chainload_device_path(partition_index: int, partition_guid: str,
+                          offset_bytes: int, size_bytes: int,
+                          pci_path: str = "PciRoot(0x0)/Pci(0x17,0x0)"
+                                          "/Sata(0x0,0xFFFF,0x0)",
+                          block_size: int = 512) -> str:
+    """UEFI device path of EFI/OC-GoldenGate/OpenCore.efi on the ESP.
+
+    partition_guid/offset/size come from `diskutil info -plist` on
+    the ESP (DiskUUID, PartitionMapPartitionOffset, IOKitSize).
+    """
+    return (f"{pci_path}/HD({partition_index},GPT,{partition_guid},"
+            f"0x{offset_bytes // block_size:X},"
+            f"0x{size_bytes // block_size:X})"
+            r"/\EFI\OC-GoldenGate\OpenCore.efi")
 
 
 def golden_gate_oc_problems(efi_dir: Path) -> list[str]:
@@ -403,40 +424,69 @@ def make_golden_gate_config(tahoe_config: dict,
     entries = config.get("Misc", {}).get("Entries", [])
     config.setdefault("Misc", {})["Entries"] = [
         e for e in entries
-        if not (isinstance(e, dict) and e.get("Path") == CHAINLOAD_PATH)]
+        if not (isinstance(e, dict)
+                and str(e.get("Path", "")).endswith(
+                    "OC-GoldenGate\\OpenCore.efi"))]
+    # The dedicated OpenCore must not fight Tahoe's over the firmware
+    # boot order or the default entry.
+    config["Misc"].setdefault("Boot", {})["LauncherOption"] = "Disabled"
+    config["Misc"].setdefault("Security", {})["AllowSetDefault"] = False
     return config, report
 
 
-def add_chainload_entry(config: dict) -> tuple[dict, bool]:
+def add_chainload_entry(config: dict,
+                        device_path: str | None = None,
+                        ) -> tuple[dict, bool]:
     """Add the Golden Gate chainload entry to Tahoe's config.
 
     This is the only change separate mode makes to Tahoe's config, and
     it is optional (a UEFI boot entry for OC-GoldenGate/OpenCore.efi
-    works instead). Idempotent: an existing entry is left as is.
+    works instead). Misc>Entries take device paths, so device_path
+    (see chainload_device_path) is required for the entry to actually
+    launch; without it only the BlessOverride fallback is added,
+    which OpenCore scans for on every filesystem. A legacy relative
+    entry is rewritten in place. Idempotent.
     """
     merged = copy.deepcopy(config)
-    entries = merged.setdefault("Misc", {}).setdefault("Entries", [])
-    if any(isinstance(e, dict) and e.get("Path") == CHAINLOAD_PATH
-           for e in entries):
-        return merged, False
-    entries.append({
-        "Name": "Golden Gate",
-        "Path": CHAINLOAD_PATH,
-        "Arguments": "",
-        "Flavour": "Auto",
-        "Enabled": True,
-        "Auxiliary": False,
-        "TextMode": False,
-        "Comment": "GoldenGate Patcher: chainload dedicated OpenCore",
-    })
-    return merged, True
+    misc = merged.setdefault("Misc", {})
+    entries = misc.setdefault("Entries", [])
+    changed = False
+    existing = [e for e in entries if isinstance(e, dict)
+                and str(e.get("Path", "")).endswith(
+                    "OC-GoldenGate\\OpenCore.efi")]
+    if device_path:
+        if existing:
+            for e in existing:
+                if e.get("Path") != device_path:
+                    e["Path"] = device_path
+                    changed = True
+        else:
+            entries.append({
+                "Name": "Golden Gate",
+                "Path": device_path,
+                "Arguments": "",
+                "Flavour": "Auto",
+                "Enabled": True,
+                "Auxiliary": False,
+                "TextMode": False,
+                "Comment": "GoldenGate Patcher: chainload dedicated "
+                           "OpenCore",
+            })
+            changed = True
+    overrides = misc.setdefault("BlessOverride", [])
+    if BLESS_OVERRIDE_PATH not in overrides:
+        overrides.append(BLESS_OVERRIDE_PATH)
+        changed = True
+    return merged, changed
 
 
 def install_separate_config(efi_dir: Path,
                             gpu_family: str = "generic-software",
                             gpu_device_id: int | None = None,
                             add_entry: bool = True,
-                            backup: bool = True) -> SeparateReport:
+                            backup: bool = True,
+                            esp_device_path: str | None = None,
+                            ) -> SeparateReport:
     """Create EFI/OC-GoldenGate/ beside the untouched Tahoe OpenCore.
 
     efi_dir is the EFI folder containing OC/config.plist. The OC tree
@@ -468,7 +518,8 @@ def install_separate_config(efi_dir: Path,
     report.gg_config = str(gg_config_path)
 
     if add_entry:
-        merged, added = add_chainload_entry(tahoe_config)
+        merged, added = add_chainload_entry(tahoe_config,
+                                           esp_device_path)
         if added:
             tahoe_config_path.write_bytes(plistlib.dumps(merged))
         report.chainload_added = added
