@@ -94,6 +94,24 @@ class PickerConfigTest(unittest.TestCase):
                       gg["NVRAM"]["Delete"][esp.BOOT_ARGS_GUID])
         self.assertTrue(esp.verbose_boot_enabled(gg))
 
+    def test_scan_policy_always_apfs_only_shape(self):
+        # hao-patcher's audit accepts the recorded APFS-only ScanPolicy
+        # family reason only for values in this shape (locks set, APFS
+        # allowed, HFS/ESP/NTFS/EXT cleared); every policy the picker
+        # standard can produce must stay inside it, whatever Tahoe had.
+        other_fs = (esp.SCAN_ALLOW_FS_HFS | esp.SCAN_ALLOW_FS_ESP
+                    | esp.SCAN_ALLOW_FS_NTFS | esp.SCAN_ALLOW_FS_EXT)
+        for existing in (None, 0, esp.SCAN_POLICY_DEFAULT,
+                         0xFFFFFFFF, 0x00200000,
+                         esp.SCAN_ALLOW_FS_HFS | 0x00010000):
+            policy = esp.picker_scan_policy(existing)
+            self.assertEqual(
+                policy & (esp.SCAN_FS_LOCK | esp.SCAN_DEVICE_LOCK
+                          | esp.SCAN_ALLOW_FS_APFS),
+                esp.SCAN_FS_LOCK | esp.SCAN_DEVICE_LOCK
+                | esp.SCAN_ALLOW_FS_APFS, existing)
+            self.assertFalse(policy & other_fs, existing)
+
     def test_verbose_toggle_off_removes_only_v(self):
         gg, _ = esp.make_golden_gate_config(
             tahoe_config(), "intel-kbl", verbose_boot=False)
