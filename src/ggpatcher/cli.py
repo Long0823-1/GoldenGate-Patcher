@@ -830,21 +830,32 @@ def cmd_boot_profile(args) -> int:
     except (OSError, FileExistsError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 3
+    # Write the config first so ESP cleanup never treats a kext
+    # this profile enables as unreferenced, then ensure space
+    # (logs/junk/old backups) and copy what fits, network/BT
+    # first; what does not fit is disabled and reported.
+    if gg_new != gg:
+        gg_path.write_bytes(plistlib.dumps(gg_new))
+        print(f"Golden Gate config更新: {gg_path}")
     if bt_plan:
+        import shutil as _shutil
         needed = sum(size for *_x, size in bt_plan)
         cleanup = esp_mod.ensure_esp_space(efi, needed)
         for line in cleanup.lines():
             print(f"  ESP: {line}")
-        if not cleanup.sufficient:
-            print("REFUSED: ESP空きが不足しています "
-                  f"(必要 {needed / 1048576:.1f}MiB)。",
-                  file=sys.stderr)
-            return 3
-        for bundle in boot_profile.copy_kext_files(bt_plan):
+        free = _shutil.disk_usage(efi).free
+        fit, excluded = boot_profile.fit_kext_plan(bt_plan, free)
+        for bundle in boot_profile.copy_kext_files(fit):
             print(f"kextコピー: {bundle}")
-    if gg_new != gg:
-        gg_path.write_bytes(plistlib.dumps(gg_new))
-        print(f"Golden Gate config更新: {gg_path}")
+        if excluded:
+            for entry in gg_new.get("Kernel", {}).get("Add", []):
+                if entry.get("BundlePath") in {
+                        b for b, *_x in excluded}:
+                    entry["Enabled"] = False
+            gg_path.write_bytes(plistlib.dumps(gg_new))
+            for bundle, _s, _d, size in excluded:
+                print(f"ESP空き不足のため除外・無効化: {bundle} "
+                      f"({size / 1048576:.1f}MiB)")
     for change in boot_profile.quiet_intelcommpage(efi):
         print(change)
     if data_root is not None:
@@ -898,19 +909,29 @@ def cmd_pipeline_boot_profile(args) -> int:
         record["services"] = args.services
         bt_plan = boot_profile.kext_files_plan(
             efi, gg_new, esp_mod.tahoe_oc_dir(efi))
+        if gg_new != gg:
+            gg_path.write_bytes(plistlib.dumps(gg_new))
         if bt_plan:
+            import shutil as _shutil
             needed = sum(size for *_x, size in bt_plan)
             cleanup = esp_mod.ensure_esp_space(efi, needed)
             record["changes"] += cleanup.lines()
-            if not cleanup.sufficient:
-                print("REFUSED: ESP空きが不足しています。",
-                      file=sys.stderr)
-                return 3
-            for bundle in boot_profile.copy_kext_files(bt_plan):
-                record["changes"].append(
-                    f"kextコピー: {bundle}")
-        if gg_new != gg:
-            gg_path.write_bytes(plistlib.dumps(gg_new))
+            free = _shutil.disk_usage(efi).free
+            fit, excluded = boot_profile.fit_kext_plan(
+                bt_plan, free)
+            for bundle in boot_profile.copy_kext_files(fit):
+                record["changes"].append(f"kextコピー: {bundle}")
+            if excluded:
+                for entry in gg_new.get("Kernel", {}).get(
+                        "Add", []):
+                    if entry.get("BundlePath") in {
+                            b for b, *_x in excluded}:
+                        entry["Enabled"] = False
+                gg_path.write_bytes(plistlib.dumps(gg_new))
+                for bundle, _s, _d, size in excluded:
+                    record["changes"].append(
+                        f"ESP空き不足のため除外・無効化: {bundle} "
+                        f"({size / 1048576:.1f}MiB)")
         record["changes"] += report.changes
         record["changes"] += boot_profile.quiet_intelcommpage(efi)
     device = gg_group.device("Data")

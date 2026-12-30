@@ -248,3 +248,26 @@ class BootProfileTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class EspSpaceTest(unittest.TestCase):
+    def test_fit_kext_plan_network_first(self):
+        plan = [("SimpleHDA.kext", None, None, 8),
+                ("ForbiddenItlwm.kext", None, None, 16)]
+        fit, excluded = bp.fit_kext_plan(plan, 20)
+        assert [b for b, *_ in fit] == ["ForbiddenItlwm.kext"]
+        assert [b for b, *_ in excluded] == ["SimpleHDA.kext"]
+
+    def test_esp_root_logs_are_cleanup_candidates(self):
+        from ggpatcher import esp as esp_mod
+        tmp_path = Path(tempfile.mkdtemp())
+        efi = tmp_path / "EFI"
+        efi.mkdir()
+        log = tmp_path / "opencore-2026-12-30-000000.txt"
+        log.write_bytes(b"x" * 1000)
+        plan = esp_mod.esp_cleanup_plan(efi)
+        assert log in [Path(i.path) for i in plan.items]
+        report = esp_mod.esp_cleanup_apply(
+            efi, plan, needed_bytes=1000, free_bytes=0)
+        assert not log.exists()
+        assert report.freed_bytes >= 1000

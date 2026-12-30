@@ -1884,9 +1884,18 @@ def esp_cleanup_plan(efi_dir: Path, keep_backups: int = 1) -> CleanupPlan:
             continue
         if path.name in _JUNK_NAMES or path.name.startswith("._"):
             add(_cleanup_item(path, "junk", "macOSのゴミファイル"))
-    # OpenCore debug logs in EFI root and each OC tree.
-    for folder in [efi_dir] + [d for d in efi_dir.iterdir()
-                               if d.is_dir() and not d.is_symlink()]:
+    # OpenCore debug logs in EFI root and each OC tree, and at the
+    # ESP root beside EFI/ (OpenCore writes opencore-*.txt there;
+    # measured 2026-12-30: ~13MiB of them starved the ESP).
+    folders = [efi_dir] + [d for d in efi_dir.iterdir()
+                           if d.is_dir() and not d.is_symlink()]
+    if efi_dir.name.upper() == "EFI" and efi_dir.parent.is_dir():
+        folders.append(efi_dir.parent)
+        for path in sorted(efi_dir.parent.iterdir()):
+            if path.name in _JUNK_NAMES or path.name.startswith("._"):
+                add(_cleanup_item(path, "junk",
+                                  "ESPルートのmacOSゴミ"))
+    for folder in folders:
         for path in sorted(folder.iterdir()):
             if path.is_file() and _LOG_RE.match(path.name):
                 add(_cleanup_item(path, "log", "OpenCoreログ"))
@@ -2000,7 +2009,10 @@ def _delete_cleanup_item(efi_dir: Path, item: CleanupItem) -> int:
     inside = efi_dir in path.parents
     sibling_backup = path.parent == efi_dir.parent \
         and path.name.startswith(f"{efi_dir.name}.bak-")
-    if not (inside or sibling_backup) or path.is_symlink() \
+    esp_root_junk = path.parent == efi_dir.parent \
+        and item.category in ("junk", "log")
+    if not (inside or sibling_backup or esp_root_junk) \
+            or path.is_symlink() \
             or item.category not in ("junk", "log", "gg-unreferenced",
                                      "old-backup"):
         raise ValueError(f"掃除対象として不正です: {item.path}")

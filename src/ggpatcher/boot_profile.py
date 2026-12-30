@@ -395,6 +395,28 @@ def kext_files_plan(efi_dir: Path, gg_config: dict,
     return out
 
 
+def fit_kext_plan(plan, free_bytes: int):
+    """(fit, excluded) within free_bytes, network/Bluetooth first.
+
+    ESP space is ensured by cleanup first (caller); what still
+    does not fit (e.g. SimpleHDA 8MiB on a 97MiB ESP) is excluded
+    and its config entry disabled by the caller, never silently
+    dropped."""
+    def priority(item):
+        bundle = item[0]
+        if bundle in NETWORK_KEXTS or bundle in BLUETOOTH_KEXTS:
+            return 0
+        return 1
+    fit, excluded, remaining = [], [], free_bytes
+    for item in sorted(plan, key=priority):
+        if item[3] <= remaining:
+            fit.append(item)
+            remaining -= item[3]
+        else:
+            excluded.append(item)
+    return fit, excluded
+
+
 def copy_kext_files(plan) -> list:
     done = []
     for bundle, src, dst, _size in plan:
