@@ -336,6 +336,37 @@ class ResumeTargetTest(unittest.TestCase):
                 plist_reader=self._reader(resume_fixture()))
             self.assertEqual((container, error), ("disk1", ""))
 
+    def test_preflight_accepts_posts_stopped_record(self):
+        # Stopped in posts after the snapshot (2026-12-30 sixth
+        # failure: opencore-generic complete, hao-opencore stopped).
+        # hao-patcher 07bf1fae resumes after the snapshot and runs
+        # the ESP-writing posts again; the GUI gate must let the
+        # record through to it, not refuse the resume shape.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            folder = write_build_record(work)
+            record = json.loads(
+                (folder / "build.json").read_text())
+            done = ["layout", "golden-system", "group-volumes",
+                    "golden-finalize", "boot-and-esp", "hardware",
+                    "recipes", "cache-build", "cache-install",
+                    "snapshot"]
+            record["steps"] = (
+                [{"name": name, "complete": True} for name in done]
+                + [{"name": "posts", "complete": False},
+                   {"name": "post opencore-generic",
+                    "complete": True},
+                   {"name": "post hao-opencore",
+                    "complete": False}])
+            record["snapshot"] = {
+                "volume_uuid": "UUID-System", "snapshots": [],
+                "sealed": "No"}
+            (folder / "build.json").write_text(json.dumps(record))
+            container, error = pipeline.assemble_preflight(
+                opts(), work,
+                plist_reader=self._reader(resume_fixture()))
+            self.assertEqual((container, error), ("disk1", ""))
+
     def test_resume_record_moved_aside_accepted(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
