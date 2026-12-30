@@ -97,11 +97,21 @@ class ImportTahoeTest(unittest.TestCase):
         # Plugin entry rides along with its top bundle.
         self.assertIn("VoodooI2C.kext/Contents/PlugIns/VoodooGPIO.kext",
                       plan.enable_kexts)
+        # Standard automatic ESP ensuring: priority trimming drops
+        # Wi-Fi (tier 3) first and names it; essential/GPU-input fit.
         small = import_tahoe.plan_import(
             self.inv, kexts, acpi, "ForbiddenItlwm.kext",
             esp_free_bytes=1000)
-        self.assertFalse(small.fits)
-        self.assertGreater(small.shortfall, 0)
+        self.assertTrue(small.fits)
+        self.assertTrue(any("ForbiddenItlwm" in d
+                            for d in small.dropped))
+        self.assertNotIn("ForbiddenItlwm.kext", small.copy_kexts)
+        # Opting out of auto-trim keeps refuse-on-shortfall.
+        refused = import_tahoe.plan_import(
+            self.inv, kexts, acpi, "ForbiddenItlwm.kext",
+            esp_free_bytes=1000, auto_trim=False)
+        self.assertFalse(refused.fits)
+        self.assertGreater(refused.shortfall, 0)
 
     def test_plan_wifi_none_and_conflicts(self):
         plan = import_tahoe.plan_import(
@@ -195,6 +205,8 @@ class ImportTahoeTest(unittest.TestCase):
                          b"refind-shim")
 
     def test_apply_refuses_shortfall_and_conflicts(self):
+        # Essential Lilu alone exceeds 10 bytes: even after cleanup
+        # and priority trimming it cannot fit, so apply refuses.
         plan = import_tahoe.plan_import(
             self.inv, ["Lilu.kext"], [], "ForbiddenItlwm.kext",
             esp_free_bytes=10)

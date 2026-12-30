@@ -24,6 +24,14 @@ Safety rules, same as everywhere else in this product:
   Gate; selecting one is reported as a conflict.
 - Applying is idempotent: re-running copies/updates in place and
   does not duplicate config entries.
+- ESP space is ensured automatically (standard): cleanup
+  candidates (logs/old backups/unreferenced GG files, enumerated
+  first, never Tahoe boot material) are deleted as far as needed,
+  then the selection is priority-trimmed -- essential > GPU/input
+  > audio > Wi-Fi/Bluetooth > other -- with every dropped item
+  named in the plan. Only when even the essential core does not
+  fit does applying refuse. The GG picker narrowing and verbose
+  setting already in the GG config are preserved.
 
 Measured on IdeaPad 320 (2026-12-30): Tahoe config has 32 kext
 entries (ForbiddenItlwm 16.4MiB enabled MinKernel 25.0.0,
@@ -41,8 +49,11 @@ import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .esp import (AICPM_BUNDLES, GG_KEXTS, GG_OC_DIR,
-                  fix_dummy_power_management, tahoe_oc_dir, tree_size)
+from .esp import (AICPM_BUNDLES, GG_INSTANCE_ID, GG_KEXTS, GG_OC_DIR,
+                  TIER_NAMES, apply_picker_config, ensure_esp_space,
+                  esp_cleanup_plan, fix_dummy_power_management,
+                  kext_tier, tahoe_oc_dir, tree_size,
+                  verbose_boot_enabled)
 
 GG_DARWIN = (27, 0, 0)
 
@@ -242,14 +253,21 @@ class ImportPlan:
     conflicts: list[str] = field(default_factory=list)
     bytes_needed: int = 0
     esp_free_bytes: int = 0
+    # Automatic ESP ensuring: cleanup candidates enumerated before
+    # any deletion, and priority-trimmed drops named explicitly.
+    cleanup_bytes: int = 0
+    cleanup_items: list[str] = field(default_factory=list)
+    dropped: list[str] = field(default_factory=list)
 
     @property
     def fits(self) -> bool:
-        return self.bytes_needed <= self.esp_free_bytes
+        return self.bytes_needed <= self.esp_free_bytes \
+            + self.cleanup_bytes
 
     @property
     def shortfall(self) -> int:
-        return max(0, self.bytes_needed - self.esp_free_bytes)
+        return max(0, self.bytes_needed - self.esp_free_bytes
+                   - self.cleanup_bytes)
 
     def render(self) -> str:
         mib = 1024 * 1024
@@ -259,21 +277,42 @@ class ImportPlan:
             f"needed {self.bytes_needed / mib:.1f}MiB / ESP free "
             f"{self.esp_free_bytes / mib:.1f}MiB",
         ]
+        if self.cleanup_items and self.bytes_needed \
+                > self.esp_free_bytes:
+            lines.append(
+                f"ESP自動掃除で確保予定 "
+                f"{self.cleanup_bytes / mib:.1f}MiB (削除対象を事前に列挙):")
+            lines += [f"  削除候補: {i}" for i in self.cleanup_items]
+        lines += [f"除外 (ESP不足・優先順位): {d}" for d in self.dropped]
         if not self.fits:
             lines.append(f"SHORTFALL {self.shortfall / mib:.1f}MiB: "
-                         "選択を減らすかESPを空けてください")
+                         "必須構成も入らないため適用できません。"
+                         "ESPを空けてください")
         lines += [f"CONFLICT: {c}" for c in self.conflicts]
         return "\n".join(lines)
 
 
 def plan_import(inv: Inventory, selected_kexts, selected_acpi,
-                wifi_choice: str, esp_free_bytes: int) -> ImportPlan:
+                wifi_choice: str, esp_free_bytes: int,
+                auto_trim: bool = True, cleanup_bytes: int = 0,
+                cleanup_items=()) -> ImportPlan:
     """Plan copying the selection into OC-GoldenGate. Pure function.
 
     selected_kexts are BundlePaths; the Wi-Fi choice overrides any
     Wi-Fi bundle in the selection (exactly one Wi-Fi kext, or none).
+
+    ESP space is ensured automatically (standard): cleanup_bytes
+    (enumerated candidates, deleted only as far as needed at apply
+    time) counts toward the budget first, then -- with auto_trim --
+    the selection is priority-trimmed, dropping other >
+    Wi-Fi/Bluetooth > audio > GPU/input (essential never), largest
+    first within a tier, until it fits. Every drop is named in
+    plan.dropped. auto_trim=False keeps the old refuse-on-shortfall
+    behaviour.
     """
-    plan = ImportPlan(esp_free_bytes=esp_free_bytes)
+    plan = ImportPlan(esp_free_bytes=esp_free_bytes,
+                      cleanup_bytes=cleanup_bytes,
+                      cleanup_items=list(cleanup_items))
     by_bundle = {k.bundle: k for k in inv.kexts}
     chosen = [b for b in selected_kexts
               if b.split("/")[0] not in WIFI_KEXTS]
@@ -310,6 +349,7 @@ def plan_import(inv: Inventory, selected_kexts, selected_acpi,
     plan.bytes_needed += sum(tops.values())
 
     by_acpi = {a.path: a for a in inv.acpi}
+    acpi_sizes = {}
     for path in dict.fromkeys(selected_acpi):
         entry = by_acpi.get(path)
         if entry is None:
@@ -320,7 +360,36 @@ def plan_import(inv: Inventory, selected_kexts, selected_acpi,
             continue
         if not entry.in_gg_tree:
             plan.copy_acpi.append(path)
+            acpi_sizes[path] = entry.size_bytes
             plan.bytes_needed += entry.size_bytes
+
+    if auto_trim and not plan.fits:
+        # Drop lowest priority first; essential (tier 0) never.
+        droppable = sorted(
+            ((kext_tier(top), size, top) for top, size in tops.items()
+             if kext_tier(top) > 0),
+            key=lambda t: (-t[0], -t[1]))
+        for tier, size, top in droppable:
+            if plan.fits:
+                break
+            plan.bytes_needed -= size
+            plan.copy_kexts.remove(top)
+            plan.enable_kexts = [
+                b for b in plan.enable_kexts
+                if b.split("/")[0] != top]
+            plan.dropped.append(
+                f"{top} [{TIER_NAMES[tier]}] "
+                f"{size / 1048576:.1f}MiB")
+        # ACPI (GPU/input tier) goes last, largest first.
+        for path, size in sorted(acpi_sizes.items(),
+                                 key=lambda kv: -kv[1]):
+            if plan.fits:
+                break
+            plan.bytes_needed -= size
+            plan.copy_acpi.remove(path)
+            plan.dropped.append(
+                f"ACPI {path} [{TIER_NAMES[1]}] "
+                f"{size / 1048576:.1f}MiB")
     return plan
 
 
@@ -344,8 +413,8 @@ def apply_import(efi_dir: Path, plan: ImportPlan, inv: Inventory,
         raise ValueError("conflicts remain: " + "; ".join(plan.conflicts))
     if not plan.fits:
         raise ValueError(
-            f"ESP space shortfall {plan.shortfall} bytes; "
-            "nothing written")
+            f"ESP space shortfall {plan.shortfall} bytes even after "
+            "cleanup and priority trimming; nothing written")
     gg_dir = efi_dir / GG_OC_DIR
     if not (gg_dir / "config.plist").is_file():
         raise FileNotFoundError(
@@ -357,6 +426,12 @@ def apply_import(efi_dir: Path, plan: ImportPlan, inv: Inventory,
     with tarfile.open(backup_path, "w") as tar:
         tar.add(efi_dir, arcname="EFI")
 
+    # Automatic ESP ensuring: delete enumerated cleanup candidates
+    # only as far as the shortfall requires (never Tahoe boot
+    # material; see esp.esp_cleanup_plan). The backup tar above
+    # already holds the whole pre-cleanup ESP.
+    cleanup = ensure_esp_space(efi_dir, plan.bytes_needed,
+                               plan.esp_free_bytes)
     tahoe_dir = tahoe_oc_dir(efi_dir)
     copied = []
     for top in plan.copy_kexts:
@@ -388,6 +463,12 @@ def apply_import(efi_dir: Path, plan: ImportPlan, inv: Inventory,
     # it (2026-12-30 seventh failure); re-running the import is
     # the GUI path that repairs an existing OC-GoldenGate config.
     fix_dummy_power_management(gg.setdefault("Kernel", {}))
+    # Preserve the standard picker narrowing and the verbose
+    # setting the GG config already carries (first-boot -v stays
+    # until the user turns it off in the GUI).
+    gg, _picker = apply_picker_config(
+        gg, GG_INSTANCE_ID, clear_entries=True,
+        verbose_boot=verbose_boot_enabled(gg))
     add = gg.setdefault("Kernel", {}).setdefault("Add", [])
     by_bundle = {str(e.get("BundlePath", "")): e for e in add
                  if isinstance(e, dict)}
@@ -426,4 +507,7 @@ def apply_import(efi_dir: Path, plan: ImportPlan, inv: Inventory,
             acpi_add.append(entry)
     (gg_dir / "config.plist").write_bytes(plistlib.dumps(gg))
     return {"backup": str(backup_path), "copied": copied,
-            "enabled_kexts": plan.enable_kexts}
+            "enabled_kexts": plan.enable_kexts,
+            "dropped": plan.dropped,
+            "cleanup_deleted": [i.path for i in cleanup.deleted],
+            "cleanup_freed_bytes": cleanup.freed_bytes}

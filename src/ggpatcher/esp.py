@@ -57,11 +57,41 @@ Either way NVRAM variables (boot-args, csr-active-config) are shared
 between the two systems -- they live in firmware, not in config.plist --
 and the SMBIOS identity must stay identical, or iServices and the
 volume ownership see two different Macs.
+
+Standard behaviour (user, 2026-12-30), separate mode:
+- Picker narrowing: each OpenCore shows only its own system. Both
+  configs get HideAuxiliary, a distinct InstanceIdentifier
+  (Tahoe / GoldenGate) and an APFS-only ScanPolicy (device bits the
+  Tahoe config already allowed are kept, so a USB Tahoe still scans);
+  custom Entries are cleared on the Golden Gate side and made
+  auxiliary on the Tahoe side. The other system itself (and its
+  Recovery) is hidden even in extended (spacebar) mode by
+  .contentVisibility files targeted at the other instance
+  ("<InstanceIdentifier>:Disabled", OpenCore 0.9.4+) in each
+  system's Preboot/Recovery volumes, applied after assembly.
+- First install boots Golden Gate verbose (-v in its config's
+  NVRAM boot-args, forced via the Delete list) so a first-boot
+  stall/panic is visible; the GUI option (default on) turns it off
+  after a confirmed boot. NVRAM is shared, so Tahoe may also boot
+  verbose once until its own config rewrites boot-args.
+- The Golden Gate OpenCore is Tahoe's configuration (kexts, ACPI,
+  drivers, settings, SMBIOS) with only the Golden Gate diffs on
+  top (HaoExec, DummyPowerManagement under Kernel.Emulate, AICPM
+  disabled, picker/verbose above). When the ESP cannot hold the
+  whole slim tree, files are kept by priority -- essential >
+  GPU/input > audio > Wi-Fi/Bluetooth > other -- the rest are
+  excluded (entries disabled) and reported, never silently.
+- ESP space is ensured automatically when needed: OpenCore logs,
+  macOS junk, unreferenced Golden Gate tree files and old config
+  backups (newest kept) are enumerated first and deleted only as
+  far as the shortfall requires. Nothing Tahoe needs to boot is
+  ever a cleanup candidate.
 """
 from __future__ import annotations
 
 import copy
 import hashlib
+import re
 import io
 import plistlib
 import shutil
@@ -127,6 +157,10 @@ def borrow_esp_mount(device: str, runner=None):
             except OSError:
                 pass
 
+
+# Same borrowing rule for Preboot/Recovery volumes (picker stage).
+borrow_volume_mount = borrow_esp_mount
+
 # Kexts Golden Gate needs injected by OpenCore. Bundle paths are relative
 # to the OpenCore tree's Kexts/, as in the hao generic ESP.
 GG_KEXTS = (
@@ -163,6 +197,387 @@ FRAMEBUFFER_PATCHES = {
     "framebuffer-stolenmem": bytes.fromhex("00003001"),
     "framebuffer-fbmem": bytes.fromhex("00009000"),
 }
+
+# --- standard picker / verbose / priority behaviour --------------------
+# User standard (2026-12-30): each OpenCore picker shows only its own
+# system, the first Golden Gate boot is verbose, the Golden Gate tree
+# is Tahoe's configuration plus the Golden Gate diffs, and ESP space
+# is ensured automatically (cleanup, then priority trimming).
+TAHOE_INSTANCE_ID = "Tahoe"
+GG_INSTANCE_ID = "GoldenGate"
+BOOT_ARGS_GUID = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
+
+# Misc>Security>ScanPolicy bits (OpenCore Configuration.pdf).
+SCAN_FS_LOCK = 0x00000001
+SCAN_DEVICE_LOCK = 0x00000002
+SCAN_ALLOW_FS_APFS = 0x00000100
+SCAN_ALLOW_FS_HFS = 0x00000200
+SCAN_ALLOW_FS_ESP = 0x00000400
+SCAN_ALLOW_FS_NTFS = 0x00000800
+SCAN_ALLOW_FS_EXT = 0x00001000
+SCAN_DEVICE_BITS = (0x00010000 | 0x00020000 | 0x00040000 | 0x00080000
+                    | 0x00100000 | 0x00200000 | 0x00400000 | 0x00800000
+                    | 0x01000000)   # SATA/SASEX/SCSI/NVMe/ATAPI/USB/FW/SD/PCI
+# OpenCore's default policy: APFS on internal devices only. No ESP /
+# HFS / NTFS / EXT scanning, so Windows, other EFIs and HFS recovery
+# never reach the picker; APFS Recovery stays auxiliary
+# (HideAuxiliary) and the other system's entries are removed by
+# .contentVisibility (below), including in extended/spacebar mode.
+SCAN_POLICY_DEFAULT = (SCAN_FS_LOCK | SCAN_DEVICE_LOCK
+                       | SCAN_ALLOW_FS_APFS | 0x00010000 | 0x00020000
+                       | 0x00040000 | 0x00080000 | 0x01000000)
+
+
+def picker_scan_policy(existing) -> int:
+    """APFS-only ScanPolicy, keeping device types Tahoe already scans.
+
+    A Tahoe config that allowed USB (ScanPolicy 0 = everything, or
+    the USB device bit) keeps scanning its own disk; only the file
+    system side is narrowed to APFS. A missing/zero policy becomes
+    OpenCore's internal-APFS default.
+    """
+    try:
+        policy = int(existing or 0)
+    except (TypeError, ValueError):
+        policy = 0
+    if not policy:
+        return SCAN_POLICY_DEFAULT
+    policy |= SCAN_FS_LOCK | SCAN_DEVICE_LOCK | SCAN_ALLOW_FS_APFS
+    policy &= ~(SCAN_ALLOW_FS_HFS | SCAN_ALLOW_FS_ESP
+                | SCAN_ALLOW_FS_NTFS | SCAN_ALLOW_FS_EXT)
+    if not policy & SCAN_DEVICE_BITS:
+        policy |= SCAN_POLICY_DEFAULT & SCAN_DEVICE_BITS
+    return policy
+
+
+def read_nvram_boot_args(runner=None):
+    """Current NVRAM boot-args, "" when unset, None when unreadable.
+
+    Only used to avoid losing flags (amfi_get_out_of_my_way=1, ...)
+    when the Golden Gate config forces its own boot-args through the
+    NVRAM Delete list. Never writes NVRAM.
+    """
+    if runner is None:
+        def runner(cmd):
+            return subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = runner(["nvram", "boot-args"])
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        err = (proc.stderr or "") + (proc.stdout or "")
+        return "" if "Error getting variable" in err else None
+    text = (proc.stdout or "").strip()
+    if text.startswith("boot-args"):
+        text = text[len("boot-args"):].strip()
+    return text
+
+
+def _boot_arg_tokens(value) -> list[str]:
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    return str(value or "").split()
+
+
+def set_verbose_boot(config: dict, enabled: bool,
+                     nvram_boot_args=None) -> list[str]:
+    """Force/remove -v in this config's NVRAM boot-args, in place.
+
+    The Golden Gate config carries boot-args in NVRAM>Add plus the
+    Delete list, so its OpenCore rewrites the shared NVRAM variable
+    on every Golden Gate boot: -v while verbose is on, the same
+    flags without -v once the user turns it off after a confirmed
+    boot. Other flags are preserved from the config, or from the
+    measured NVRAM value when the config has none. When neither is
+    known, "-v" is only added (no Delete), so unknown NVRAM flags
+    are never wiped -- at the price that an existing NVRAM value
+    without -v then wins and verbose may not take effect.
+    Returns human-readable changes/warnings.
+    """
+    notes = []
+    nvram = config.setdefault("NVRAM", {})
+    add = nvram.setdefault("Add", {}).setdefault(BOOT_ARGS_GUID, {})
+    if "boot-args" in add:
+        tokens = _boot_arg_tokens(add["boot-args"])
+        known = True
+    elif nvram_boot_args is not None:
+        tokens = _boot_arg_tokens(nvram_boot_args)
+        known = True
+    else:
+        tokens, known = [], False
+    had = "-v" in tokens
+    if enabled and not had:
+        tokens.append("-v")
+    if not enabled:
+        tokens = [t for t in tokens if t != "-v"]
+    if not known and not enabled:
+        return notes            # nothing of ours to remove; do not wipe
+    if "boot-args" in add or known or enabled:
+        new = " ".join(tokens)
+        if add.get("boot-args") != new:
+            add["boot-args"] = new
+            notes.append(f"boot-args {'-v追加' if enabled else '-v除去'}"
+                         f" ({new or '(空)'})")
+    if known:
+        delete = nvram.setdefault("Delete", {}).setdefault(
+            BOOT_ARGS_GUID, [])
+        if "boot-args" not in delete:
+            delete.append("boot-args")
+            notes.append("NVRAM Deleteにboot-args追加 (GG側で毎回適用)")
+    elif enabled:
+        notes.append("警告: NVRAM boot-args不明のためDeleteは入れず"
+                     "-v追加のみ。既存NVRAM値が優先されverboseが"
+                     "効かない場合があります")
+    return notes
+
+
+def verbose_boot_enabled(config: dict) -> bool:
+    add = (config.get("NVRAM", {}).get("Add", {})
+           .get(BOOT_ARGS_GUID, {}))
+    return "-v" in _boot_arg_tokens(add.get("boot-args", ""))
+
+
+@dataclass
+class PickerReport:
+    instance_id: str = ""
+    scan_policy: int = 0
+    changes: list[str] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.changes)
+
+
+def apply_picker_config(config: dict, instance_id: str, *,
+                        clear_entries: bool = False,
+                        verbose_boot: bool | None = None,
+                        nvram_boot_args=None,
+                        ) -> tuple[dict, PickerReport]:
+    """Standard picker narrowing for one OpenCore config.
+
+    HideAuxiliary (Recovery/tools/system entries behind spacebar),
+    a distinct InstanceIdentifier (the .contentVisibility target),
+    APFS-only ScanPolicy, LauncherOption disabled (rEFInd owns the
+    firmware entry). Golden Gate side (clear_entries): custom
+    Entries/BlessOverride/Tools inherited from Tahoe are cleared,
+    so nothing but Golden Gate can appear. Tahoe side: the user's
+    remaining custom entries are kept but made auxiliary. An
+    existing non-empty Tahoe InstanceIdentifier is kept (existing
+    .contentVisibility rules may target it); the Golden Gate id is
+    always GoldenGate. Input is not mutated.
+    """
+    merged = copy.deepcopy(config)
+    report = PickerReport()
+    misc = merged.setdefault("Misc", {})
+    boot = misc.setdefault("Boot", {})
+    existing_id = str(boot.get("InstanceIdentifier", "") or "")
+    if instance_id == TAHOE_INSTANCE_ID and existing_id \
+            and existing_id != GG_INSTANCE_ID:
+        report.instance_id = existing_id
+    else:
+        report.instance_id = instance_id
+        if existing_id != instance_id:
+            boot["InstanceIdentifier"] = instance_id
+            report.changes.append(
+                f"InstanceIdentifier={instance_id}")
+    if boot.get("HideAuxiliary") is not True:
+        boot["HideAuxiliary"] = True
+        report.changes.append("HideAuxiliary=true (補助はスペースキー)")
+    if boot.get("LauncherOption") != "Disabled":
+        boot["LauncherOption"] = "Disabled"
+        report.changes.append("LauncherOption=Disabled")
+    security = misc.setdefault("Security", {})
+    report.scan_policy = picker_scan_policy(security.get("ScanPolicy"))
+    if security.get("ScanPolicy") != report.scan_policy:
+        security["ScanPolicy"] = report.scan_policy
+        report.changes.append(
+            f"ScanPolicy={report.scan_policy} (APFSのみ走査)")
+    if clear_entries:
+        for key in ("Entries", "BlessOverride", "Tools"):
+            if misc.get(key):
+                misc[key] = []
+                report.changes.append(f"Misc>{key}を空に (他OS/補助を出さない)")
+            else:
+                misc.setdefault(key, [])
+        if security.get("AllowSetDefault") is not False:
+            security["AllowSetDefault"] = False
+            report.changes.append("AllowSetDefault=false")
+    else:
+        for entry in misc.get("Entries") or []:
+            if isinstance(entry, dict) \
+                    and entry.get("Auxiliary") is not True:
+                entry["Auxiliary"] = True
+                report.changes.append(
+                    "カスタムEntriesを補助扱いに "
+                    f"({entry.get('Name', '?')})")
+    if verbose_boot is not None:
+        report.changes += set_verbose_boot(
+            merged, verbose_boot, nvram_boot_args)
+    return merged, report
+
+
+# .contentVisibility: "[{Instance-List}:](Disabled|Auxiliary)"
+# (OpenCore 0.9.4+). Targeted at the other instance, the entry is
+# excluded entirely -- extended/spacebar mode does not reveal it.
+_VISIBILITY_RE = re.compile(
+    r"^(?:([A-Za-z0-9_.\-]+(?:,[A-Za-z0-9_.\-]+)*):)?"
+    r"(Disabled|Auxiliary|Enabled)$")
+_UUID_DIR_RE = re.compile(
+    r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
+    r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
+
+
+def content_visibility_bytes(instance_id: str) -> bytes:
+    return f"{instance_id}:Disabled".encode("ascii")
+
+
+def merge_content_visibility(existing: bytes | None,
+                             instance_id: str) -> bytes:
+    """Add instance_id:Disabled, preserving other instances' rules.
+
+    A global rule (no instance list) is replaced by the targeted
+    one: a global Disabled would also hide the volume from its own
+    OpenCore, which is exactly what the standard must not do.
+    Unparseable content raises instead of being overwritten.
+    """
+    if not existing:
+        return content_visibility_bytes(instance_id)
+    text = existing.decode("ascii", "strict").strip()
+    match = _VISIBILITY_RE.match(text)
+    if not match:
+        raise ValueError(
+            f".contentVisibility の内容を解釈できません: {text!r}")
+    ids = match.group(1).split(",") if match.group(1) else []
+    if instance_id not in ids:
+        ids.append(instance_id)
+    return (",".join(ids) + ":Disabled").encode("ascii")
+
+
+def visibility_targets(volume_dir: Path, kind: str) -> list[Path]:
+    """Where .contentVisibility goes in a Preboot/Recovery volume.
+
+    The volume root (survives macOS updates, covers every entry on
+    that volume) plus each volume-group UUID directory and its
+    boot folder (System/Library/CoreServices for Preboot,
+    com.apple.recovery.boot for Recovery), which is where OpenCore
+    looks beside boot.efi / the recovery dmg. Empty when the
+    directory does not look like that volume at all.
+    """
+    volume_dir = Path(volume_dir)
+    if volume_dir.is_symlink() or not volume_dir.is_dir():
+        return []
+    targets = []
+    groups = []
+    for child in sorted(volume_dir.iterdir()):
+        if child.is_symlink() or not child.is_dir():
+            continue
+        boot_dir = child / ("System/Library/CoreServices"
+                            if kind == "preboot"
+                            else "com.apple.recovery.boot")
+        if _UUID_DIR_RE.match(child.name) or boot_dir.is_dir():
+            groups.append((child, boot_dir))
+    if not groups:
+        return []
+    targets.append(volume_dir / ".contentVisibility")
+    for child, boot_dir in groups:
+        targets.append(child / ".contentVisibility")
+        if boot_dir.is_dir() and not boot_dir.is_symlink():
+            targets.append(boot_dir / ".contentVisibility")
+    return targets
+
+
+@dataclass
+class VisibilityReport:
+    written: list[str] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+
+
+def apply_content_visibility(volume_dir: Path, hide_instance_id: str,
+                             kind: str) -> VisibilityReport:
+    """Hide this volume from hide_instance_id's picker only.
+
+    Written into the *other* system's Preboot/Recovery: Tahoe's
+    volumes get GoldenGate:Disabled, Golden Gate's get
+    Tahoe:Disabled. Each volume therefore stays visible to its own
+    OpenCore and invisible (spacebar included) to the other.
+    """
+    report = VisibilityReport()
+    targets = visibility_targets(volume_dir, kind)
+    if not targets:
+        report.problems.append(
+            f"{volume_dir} が{kind}ボリュームの形をしていないため"
+            ".contentVisibilityを書きません")
+        return report
+    for target in targets:
+        if target.is_symlink():
+            report.problems.append(f"{target} がリンクのため書きません")
+            continue
+        try:
+            existing = target.read_bytes() if target.is_file() else None
+            merged = merge_content_visibility(existing, hide_instance_id)
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            report.problems.append(f"{target}: {exc}")
+            continue
+        if existing != merged:
+            target.write_bytes(merged)
+            report.written.append(str(target))
+    return report
+
+
+# ESP priority tiers for the Golden Gate tree (user standard):
+# essential > GPU/input > audio > Wi-Fi/Bluetooth > other.
+TIER_NAMES = ("必須", "GPU/入力", "音声", "Wi-Fi/Bluetooth", "その他")
+_ESSENTIAL_KEXTS = {"HaoExec.kext", "VirtualSMC.kext", "Lilu.kext"}
+_GPU_INPUT_KEXTS = {
+    "WhateverGreen.kext", "NootedRed.kext", "NVMeFix.kext",
+    "RestrictEvents.kext", "USBInjectAll.kext", "USBMap.kext",
+    "UTBMap.kext", "XHCI-unsupported.kext", "SATA-unsupported.kext",
+    "CtlnaAHCIPort.kext", "AppleMCEReporterDisabler.kext",
+}
+_AUDIO_KEXTS = {
+    "AppleALC.kext", "AppleALCU.kext", "VoodooHDA.kext",
+    "SimpleHDA.kext", "CodecCommander.kext",
+    "IntelMausi.kext", "IntelMausiEthernet.kext",
+    "RealtekRTL8111.kext", "AtherosE2200Ethernet.kext",
+    "LucyRTL8125Ethernet.kext",
+}
+_WIFI_BT_KEXTS = {
+    "itlwm.kext", "AirportItlwm.kext", "ForbiddenItlwm.kext",
+    "AirportBrcmFixup.kext", "BlueToolFixup.kext",
+    "IntelBluetoothFirmware.kext", "IntelBluetoothInjector.kext",
+    "IntelBTPatcher.kext", "BrcmPatchRAM2.kext", "BrcmPatchRAM3.kext",
+    "BrcmFirmwareData.kext", "BrcmBluetoothInjector.kext",
+}
+
+
+def kext_tier(bundle: str) -> int:
+    """Priority tier of a kext BundlePath (top bundle decides)."""
+    top = str(bundle).split("/")[0]
+    if top in _ESSENTIAL_KEXTS or top.startswith("SMC"):
+        return 0                    # HaoExec/VirtualSMC(+plugins)/Lilu
+    if top in _GPU_INPUT_KEXTS or top.startswith("VoodooI2C") \
+            or top.startswith("VoodooPS2") \
+            or top in ("VoodooInput.kext", "VoodooGPIO.kext",
+                       "VoodooSMBus.kext", "VoodooRMI.kext",
+                       "BrightnessKeys.kext"):
+        return 1                    # GPU / input / storage
+    if top in _AUDIO_KEXTS:
+        return 2                    # audio (+ wired LAN)
+    if top in _WIFI_BT_KEXTS or "Bluetooth" in top \
+            or "Itlwm" in top or "itlwm" in top:
+        return 3                    # Wi-Fi / Bluetooth
+    return 4
+
+
+def driver_tier(path: str) -> int:
+    name = Path(str(path)).name
+    if name in ("OpenRuntime.efi", "OpenCore.efi"):
+        return 0
+    if name in ("OpenCanopy.efi", "AudioDxe.efi", "OpenHfsPlus.efi",
+                "HfsPlus.efi", "ResetNvramEntry.efi",
+                "ToggleSipEntry.efi"):
+        return 4                    # picker GUI/audio/tools: optional
+    return 1
 
 
 @dataclass
@@ -712,21 +1127,24 @@ def remove_chainload_entry(config: dict) -> tuple[dict, bool]:
 
 
 def prepare_tahoe_config_for_refind(config: dict) -> tuple[dict, bool]:
-    """Tahoe config changes the rEFInd entry needs, and no others.
+    """Tahoe config changes the separate-mode standard needs.
 
-    Legacy chainload entries are removed, and LauncherOption is
-    disabled: with Full/System, Tahoe's OpenCore rewrites the
+    Legacy chainload entries are removed; LauncherOption is
+    disabled (with Full/System, Tahoe's OpenCore rewrites the
     firmware boot entry / EFI/BOOT/BOOTx64.efi with its own
-    launcher on boot, which would silently replace the rEFInd
-    shim entry. Everything else (SMBIOS, kexts, ACPI, NVRAM) is
-    left exactly as Tahoe boots with it.
+    launcher on boot, silently replacing the rEFInd shim); and the
+    picker is narrowed to Tahoe only (HideAuxiliary,
+    InstanceIdentifier=Tahoe unless one is already set, APFS-only
+    ScanPolicy keeping Tahoe's device bits, remaining custom
+    entries auxiliary). Golden Gate itself is hidden from this
+    picker -- spacebar included -- by the .contentVisibility file
+    in Golden Gate's Preboot/Recovery (apply_content_visibility,
+    after assembly). Everything else (SMBIOS, kexts, ACPI, NVRAM,
+    boot-args) is left exactly as Tahoe boots with it.
     """
     merged, changed = remove_chainload_entry(config)
-    boot = merged.setdefault("Misc", {}).setdefault("Boot", {})
-    if boot.get("LauncherOption") != "Disabled":
-        boot["LauncherOption"] = "Disabled"
-        changed = True
-    return merged, changed
+    merged, picker = apply_picker_config(merged, TAHOE_INSTANCE_ID)
+    return merged, changed or picker.changed
 
 
 def install_refind(efi_dir: Path, refind_efi: bytes) -> RefindReport:
@@ -1008,39 +1426,47 @@ class SeparateReport:
     # verified binary was handed in (fetch_refind at install time).
     refind_plan: RefindPlan = field(default_factory=refind_plan)
     refind: RefindReport | None = None
+    # Standard behaviour reporting: verbose first boot, ESP cleanup
+    # actually performed, and priority-trimmed exclusions by name.
+    verbose_boot: bool = True
+    cleanup: object = field(default_factory=lambda: CleanupReport())  # noqa: F821
+    excluded: list[str] = field(default_factory=list)
+    disabled_missing: list[str] = field(default_factory=list)
 
 
 def make_golden_gate_config(tahoe_config: dict,
                             gpu_family: str = "generic-software",
                             gpu_device_id: int | None = None,
                             kexts: tuple[str, ...] = GG_KEXTS,
+                            verbose_boot: bool = True,
+                            nvram_boot_args=None,
                             ) -> tuple[dict, MergeReport]:
-    """Dedicated Golden Gate config, cloned from Tahoe's.
+    """Dedicated Golden Gate config: Tahoe's, plus only GG diffs.
 
-    Cloning keeps the SMBIOS identity, ACPI patches and hardware kexts
-    that already work on this machine identical between the systems.
-    Golden Gate kexts need no MinKernel gate here: this config only
-    ever boots Golden Gate. A legacy chainload entry (if the clone
-    carries one) is removed: rEFInd selects between the two
-    OpenCores, neither picker offers the other system.
+    Standard (user, 2026-12-30): the Golden Gate OpenCore is built
+    on Tahoe's working configuration -- kexts, ACPI, drivers,
+    settings and SMBIOS identity identical -- with only the Golden
+    Gate diffs overwritten: HaoExec (and VirtualSMC) added,
+    DummyPowerManagement on under Kernel.Emulate, the AICPM pair
+    disabled, GPU properties filled in only where Tahoe has none,
+    picker narrowed to Golden Gate only (InstanceIdentifier=
+    GoldenGate, HideAuxiliary, APFS-only ScanPolicy, inherited
+    Entries/BlessOverride/Tools cleared), LauncherOption disabled
+    and AllowSetDefault off so it never fights rEFInd/Tahoe over
+    the firmware boot order. Golden Gate kexts need no MinKernel
+    gate here: this config only ever boots Golden Gate.
+
+    verbose_boot (default on for the first install) puts -v in
+    this config's boot-args so a first-boot stall or panic shows
+    where it stopped; turn it off in the GUI after a confirmed
+    boot and re-apply (picker apply / import) to remove it.
     """
     config, report = merge_config(tahoe_config, gpu_family, gpu_device_id,
                                   kexts=kexts, min_kernel="")
-    # Slim tree: Tools are not copied, so do not reference them.
-    config.setdefault("Misc", {})["Tools"] = []
     config, _ = remove_chainload_entry(config)
-    # The dedicated OpenCore must not fight rEFInd / Tahoe's over the
-    # firmware boot order, the default entry, or BOOTx64.efi.
-    config["Misc"].setdefault("Boot", {})["LauncherOption"] = "Disabled"
-    config["Misc"].setdefault("Security", {})["AllowSetDefault"] = False
-    # Distinct instance identity from Tahoe's OpenCore, so the two
-    # instances on one ESP never share NVRAM/picker state. (This did
-    # not make chainload work -- Nested ReRun is unconditional --
-    # which is why rEFInd is the entry.)
-    config["Misc"]["Boot"]["InstanceIdentifier"] = "GoldenGate"
-    # Keep the picker to the systems themselves; Recovery (dmg) and
-    # tools stay behind the spacebar (measured clutter, 2026-12-30).
-    config["Misc"]["Boot"]["HideAuxiliary"] = True
+    config, _picker = apply_picker_config(
+        config, GG_INSTANCE_ID, clear_entries=True,
+        verbose_boot=verbose_boot, nvram_boot_args=nvram_boot_args)
     return config, report
 
 
@@ -1049,22 +1475,34 @@ def install_separate_config(efi_dir: Path,
                             gpu_device_id: int | None = None,
                             backup: bool = True,
                             refind_efi: bytes | None = None,
+                            verbose_boot: bool = True,
+                            nvram_boot_args=None,
+                            esp_free_bytes: int | None = None,
                             ) -> SeparateReport:
     """Create EFI/OC-GoldenGate/ beside the Tahoe OpenCore.
 
     efi_dir is the EFI folder holding Tahoe's tree (EFI/OC before
-    the rEFInd shim layout, EFI/OC-Tahoe after it). The tree is
-    copied once (slim: only what the config references); the
-    Golden Gate kext bundles themselves are placed by the assembly,
-    this only writes configuration. Tahoe's config is prepared for
-    the rEFInd entry (legacy chainload entry / BlessOverride
-    removed, LauncherOption disabled) and otherwise untouched. When
-    refind_efi (the SHA256-verified binary from fetch_refind) is
-    given, the rEFInd shim layout is installed as well (Tahoe tree
-    renamed to OC-Tahoe, EFI/OC becomes the shim); without it the
-    report carries the plan only and the layout is not touched.
-    An unexpected OC/OC-Tahoe layout is refused before any write.
-    Re-running is idempotent, including after the shim is applied.
+    the rEFInd shim layout, EFI/OC-Tahoe after it). The Golden Gate
+    tree is Tahoe's configuration (slim copy of what it references)
+    plus only the Golden Gate diffs (make_golden_gate_config);
+    the HaoExec bundle itself is placed by the assembly. Tahoe's
+    config is prepared for the standard (chainload removed,
+    LauncherOption disabled, picker narrowed to Tahoe) and
+    otherwise untouched. When refind_efi (the SHA256-verified
+    binary from fetch_refind) is given, the rEFInd shim layout is
+    installed as well; without it the report carries the plan only.
+
+    ESP space is ensured automatically: if the slim tree (+ rEFInd
+    entry + backup) does not fit the measured free space, cleanup
+    candidates (logs, junk, unreferenced GG files, old backups --
+    enumerated in the report, never Tahoe boot material) are
+    deleted as far as needed, then the slim copy is priority-
+    trimmed (essential > GPU/input > audio > Wi-Fi/Bluetooth >
+    other) with excluded entries disabled in the GG config and
+    named in the report. An unexpected OC/OC-Tahoe layout is
+    refused before any write. Re-running is idempotent, including
+    after the shim is applied; an existing GG tree is not recopied
+    and entries whose files are absent stay disabled.
     """
     efi_dir = Path(efi_dir)
     if refind_efi is not None:
@@ -1083,19 +1521,58 @@ def install_separate_config(efi_dir: Path,
             f"menu loader EFI/{GG_OC_DIR}/OpenCore.efi is missing; "
             "refusing to install a rEFInd entry that points at "
             "nothing")
-    report = SeparateReport()
-    if backup:
-        report.backup = str(backup_esp(efi_dir))
-
     tahoe_config = plistlib.loads(tahoe_config_path.read_bytes())
+    report = SeparateReport(verbose_boot=verbose_boot)
+    if nvram_boot_args is None:
+        nvram_boot_args = read_nvram_boot_args()
+
+    free = esp_free_bytes if esp_free_bytes is not None \
+        else shutil.disk_usage(efi_dir).free
+    full_plan = slim_oc_plan(tahoe_dir, tahoe_config)
+    backup_bytes = tree_size(efi_dir) if backup else 0
+    refind_bytes = REFIND_ESP_BYTES if refind_efi is not None \
+        and layout.state != "applied" else 0
+    # Backup before any deletion when it fits as-is; only when the
+    # backup itself does not fit does cleanup (enumerated, newest
+    # backups kept) run first.
+    if backup and free >= backup_bytes:
+        report.backup = str(backup_esp(efi_dir))
+        free -= backup_bytes
+        backup_bytes = 0
+    needed = (0 if gg_dir.exists() else full_plan.bytes_needed) \
+        + backup_bytes + refind_bytes + 1024 * 1024
+    report.cleanup = ensure_esp_space(efi_dir, needed, free)
+    free += report.cleanup.freed_bytes
+    if backup_bytes:
+        if free < backup_bytes:
+            raise OSError(
+                "ESP空き不足でバックアップを取れません "
+                f"(必要 {backup_bytes // 1048576}MiB、空き "
+                f"{free // 1048576}MiB)。掃除候補: "
+                + (report.cleanup.render() or "なし")
+                + "。書き込み前に停止します。")
+        report.backup = str(backup_esp(efi_dir))
+        free -= backup_bytes
+
     if not gg_dir.exists():
         # Slim copy only: a full OC duplicate does not fit a typical
-        # 100MiB ESP that already holds Tahoe's OpenCore.
-        copy_slim_oc_tree(tahoe_dir, gg_dir, tahoe_config)
+        # 100MiB ESP that already holds Tahoe's OpenCore. Priority
+        # trimming keeps essential/GPU/input first.
+        plan = slim_oc_plan(tahoe_dir, tahoe_config, free_bytes=free,
+                            reserve_bytes=refind_bytes + 512 * 1024)
+        copy_slim_oc_tree(tahoe_dir, gg_dir, tahoe_config, plan)
         report.copied_oc_tree = True
+        report.excluded = [i.render() for i in plan.excluded]
+    else:
+        plan = None
 
     gg_config, report.merge = make_golden_gate_config(
-        tahoe_config, gpu_family, gpu_device_id)
+        tahoe_config, gpu_family, gpu_device_id,
+        verbose_boot=verbose_boot, nvram_boot_args=nvram_boot_args)
+    if plan is not None:
+        apply_slim_exclusions(gg_config, plan)
+    report.disabled_missing = disable_missing_gg_entries(
+        gg_config, gg_dir)
     gg_config_path = gg_dir / "config.plist"
     gg_config_path.write_bytes(plistlib.dumps(gg_config))
     report.gg_config = str(gg_config_path)
@@ -1118,7 +1595,12 @@ def install_separate_config(efi_dir: Path,
 # only what the Golden Gate config actually references: OpenCore.efi,
 # enabled UEFI drivers, enabled ACPI tables and enabled kext bundles
 # (minus the disabled AICPM pair). Resources/Tools/Audio and disabled
-# or unreferenced files stay behind.
+# or unreferenced files stay behind. When even the slim tree does
+# not fit, ESP space is ensured automatically (user standard,
+# 2026-12-30): first cleanup of enumerated junk/old backups (never
+# anything Tahoe needs to boot), then priority trimming
+# essential > GPU/input > audio > Wi-Fi/Bluetooth > other, with
+# every excluded item reported and its config entry disabled.
 
 def _enabled_paths(entries, key):
     return [str(e[key]) for e in entries or []
@@ -1126,7 +1608,10 @@ def _enabled_paths(entries, key):
 
 
 def slim_oc_files(oc_dir: Path, config: dict) -> list[Path]:
-    """Files (relative to oc_dir) the slim GG tree needs."""
+    """Files (relative to oc_dir) the slim GG tree needs.
+
+    Kext plugin entries ride inside their top bundle, counted once.
+    """
     oc_dir = Path(oc_dir)
     wanted = ["OpenCore.efi"]
     wanted += [f"Drivers/{p}" for p in _enabled_paths(
@@ -1135,9 +1620,10 @@ def slim_oc_files(oc_dir: Path, config: dict) -> list[Path]:
         config.get("ACPI", {}).get("Add"), "Path")]
     for bundle in _enabled_paths(config.get("Kernel", {}).get("Add"),
                                  "BundlePath"):
-        if any(bundle.endswith(a) for a in AICPM_BUNDLES):
+        top = bundle.split("/")[0]
+        if any(top.endswith(a) for a in AICPM_BUNDLES):
             continue  # disabled for Golden Gate; do not copy
-        wanted.append(f"Kexts/{bundle}")
+        wanted.append(f"Kexts/{top}")
     return [Path(w) for w in dict.fromkeys(wanted)
             if (oc_dir / w).exists()]
 
@@ -1146,12 +1632,412 @@ def tree_size(path: Path) -> int:
     path = Path(path)
     if path.is_file():
         return path.stat().st_size
-    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file()
+               and not f.is_symlink())
 
 
 def slim_oc_size(oc_dir: Path, config: dict) -> int:
     return sum(tree_size(Path(oc_dir) / rel)
                for rel in slim_oc_files(oc_dir, config))
+
+
+@dataclass
+class SlimItem:
+    rel: str               # relative to the Tahoe OC tree
+    size_bytes: int
+    tier: int              # 0 essential .. 4 other (TIER_NAMES)
+    kind: str              # loader | driver | acpi | kext
+    key: str               # bundle top / driver path / ACPI path
+
+    def render(self) -> str:
+        return (f"{self.rel} [{TIER_NAMES[self.tier]}] "
+                f"{self.size_bytes / 1048576:.1f}MiB")
+
+
+@dataclass
+class SlimPlan:
+    included: list[SlimItem] = field(default_factory=list)
+    excluded: list[SlimItem] = field(default_factory=list)
+    free_bytes: int = 0
+    reserve_bytes: int = 0
+
+    @property
+    def bytes_needed(self) -> int:
+        return sum(i.size_bytes for i in self.included)
+
+    @property
+    def fits(self) -> bool:
+        """Essential+GPU/input all included and within free space."""
+        return self.bytes_needed + self.reserve_bytes <= self.free_bytes \
+            and all(i.tier > 1 for i in self.excluded)
+
+    def render(self) -> str:
+        mib = 1048576
+        lines = [f"GG側OCスリム構成: {self.bytes_needed / mib:.1f}MiB"
+                 f" (ESP空き {self.free_bytes / mib:.1f}MiB、"
+                 f"確保分 {self.reserve_bytes / mib:.1f}MiB)"]
+        lines += [f"  含む: {i.render()}" for i in self.included]
+        lines += [f"  除外 (ESP不足・優先順位): {i.render()}"
+                  for i in self.excluded]
+        return "\n".join(lines)
+
+
+def slim_oc_plan(oc_dir: Path, config: dict,
+                 free_bytes: int | None = None,
+                 reserve_bytes: int = 0) -> SlimPlan:
+    """Priority plan for the slim GG tree within free_bytes.
+
+    Essential items are always included (a shortfall is reported,
+    never hidden by dropping them); the rest are taken in priority
+    order -- GPU/input, audio, Wi-Fi/Bluetooth, other -- skipping
+    an item that does not fit and trying smaller later ones.
+    Excluded items are listed so the GUI/CLI can show exactly what
+    was left out. free_bytes=None means unconstrained.
+    """
+    oc_dir = Path(oc_dir)
+    items = []
+    for order, rel in enumerate(slim_oc_files(oc_dir, config)):
+        parts = rel.parts
+        if rel.name == "OpenCore.efi" and len(parts) == 1:
+            kind, key, tier = "loader", rel.name, 0
+        elif parts[0] == "Drivers":
+            kind, key = "driver", str(rel.relative_to("Drivers"))
+            tier = driver_tier(key)
+        elif parts[0] == "ACPI":
+            kind, key, tier = "acpi", str(rel.relative_to("ACPI")), 1
+        else:
+            kind, key = "kext", parts[1]
+            tier = kext_tier(key)
+        items.append((tier, order, SlimItem(
+            rel=str(rel), size_bytes=tree_size(oc_dir / rel),
+            tier=tier, kind=kind, key=key)))
+    items.sort(key=lambda t: (t[0], t[1]))
+    plan = SlimPlan(free_bytes=free_bytes if free_bytes is not None
+                    else 1 << 62, reserve_bytes=reserve_bytes)
+    budget = plan.free_bytes - reserve_bytes
+    for _tier, _order, item in items:
+        if item.tier == 0 or plan.bytes_needed + item.size_bytes <= budget:
+            plan.included.append(item)
+        else:
+            plan.excluded.append(item)
+    return plan
+
+
+def apply_slim_exclusions(config: dict, plan: SlimPlan) -> list[str]:
+    """Disable GG config entries whose files were trimmed out.
+
+    The config must not reference files the ESP could not hold.
+    Golden Gate essentials placed by the assembly (HaoExec) are
+    never disabled here. Losing OpenCanopy falls back to the
+    builtin picker. Mutates config; returns what was disabled.
+    """
+    disabled = []
+    excluded_kexts = {i.key for i in plan.excluded if i.kind == "kext"}
+    for entry in config.get("Kernel", {}).get("Add", []) or []:
+        if not isinstance(entry, dict):
+            continue
+        top = str(entry.get("BundlePath", "")).split("/")[0]
+        if top in excluded_kexts and top not in GG_KEXTS \
+                and entry.get("Enabled", True):
+            entry["Enabled"] = False
+            disabled.append(top)
+    excluded_drivers = {i.key for i in plan.excluded
+                        if i.kind == "driver"}
+    for entry in config.get("UEFI", {}).get("Drivers", []) or []:
+        if isinstance(entry, dict) \
+                and str(entry.get("Path", "")) in excluded_drivers \
+                and entry.get("Enabled", True):
+            entry["Enabled"] = False
+            disabled.append(str(entry["Path"]))
+            if Path(str(entry["Path"])).name == "OpenCanopy.efi":
+                config.setdefault("Misc", {}).setdefault(
+                    "Boot", {})["PickerMode"] = "Builtin"
+    excluded_acpi = {i.key for i in plan.excluded if i.kind == "acpi"}
+    for entry in config.get("ACPI", {}).get("Add", []) or []:
+        if isinstance(entry, dict) \
+                and str(entry.get("Path", "")) in excluded_acpi \
+                and entry.get("Enabled", True):
+            entry["Enabled"] = False
+            disabled.append(str(entry["Path"]))
+    return disabled
+
+
+def disable_missing_gg_entries(config: dict, gg_dir: Path) -> list[str]:
+    """Disable enabled GG entries whose files are not in the GG tree.
+
+    Used when the tree already exists (re-generation / import):
+    Tahoe entries that were never copied (or were trimmed) must not
+    be referenced as enabled. HaoExec/VirtualSMC stay enabled --
+    the assembly places them. Mutates config.
+    """
+    gg_dir = Path(gg_dir)
+    disabled = []
+    for entry in config.get("Kernel", {}).get("Add", []) or []:
+        if not isinstance(entry, dict) or not entry.get("Enabled", True):
+            continue
+        top = str(entry.get("BundlePath", "")).split("/")[0]
+        if top and top not in GG_KEXTS \
+                and not (gg_dir / "Kexts" / top).exists():
+            entry["Enabled"] = False
+            disabled.append(top)
+    for section, key, folder in (("UEFI", "Drivers", "Drivers"),
+                                 ("ACPI", "Add", "ACPI")):
+        for entry in config.get(section, {}).get(key, []) or []:
+            if not isinstance(entry, dict) \
+                    or not entry.get("Enabled", True):
+                continue
+            path = str(entry.get("Path", ""))
+            if path and not (gg_dir / folder / path).exists():
+                entry["Enabled"] = False
+                disabled.append(path)
+                if Path(path).name == "OpenCanopy.efi":
+                    config.setdefault("Misc", {}).setdefault(
+                        "Boot", {})["PickerMode"] = "Builtin"
+    return disabled
+
+
+# --- ESP cleanup (automatic space ensuring) -----------------------------
+# Deletion candidates, in the order they are sacrificed. Never
+# candidates: anything in Tahoe's tree except logs/junk/old config
+# backups, the rEFInd shim/BOOT/refind trees, the kept original
+# BOOTx64-OpenCore.efi, and enabled/referenced Golden Gate files.
+
+@dataclass
+class CleanupItem:
+    path: str
+    size_bytes: int
+    category: str          # junk | log | gg-unreferenced | old-backup
+    reason: str
+
+    def render(self) -> str:
+        return (f"{self.path} [{self.category}] "
+                f"{self.size_bytes / 1048576:.1f}MiB -- {self.reason}")
+
+
+@dataclass
+class CleanupPlan:
+    items: list[CleanupItem] = field(default_factory=list)
+
+    @property
+    def total_bytes(self) -> int:
+        return sum(i.size_bytes for i in self.items)
+
+    def render(self) -> str:
+        if not self.items:
+            return "ESP掃除候補: なし"
+        lines = [f"ESP掃除候補 (削除前に列挙、合計 "
+                 f"{self.total_bytes / 1048576:.1f}MiB):"]
+        lines += [f"  {i.render()}" for i in self.items]
+        lines.append("  Tahoe起動に必要なものは候補に含まれません")
+        return "\n".join(lines)
+
+
+_JUNK_NAMES = {".DS_Store", ".fseventsd", ".Spotlight-V100", ".Trashes",
+               "System Volume Information"}
+_LOG_RE = re.compile(r"^opencore[-_].*\.txt$", re.IGNORECASE)
+
+
+def _cleanup_item(path: Path, category: str, reason: str):
+    if path.is_symlink() or not path.exists():
+        return None
+    return CleanupItem(path=str(path), size_bytes=tree_size(path),
+                       category=category, reason=reason)
+
+
+def esp_cleanup_plan(efi_dir: Path, keep_backups: int = 1) -> CleanupPlan:
+    """Enumerate ESP deletion candidates; deletes nothing.
+
+    Order is sacrifice order: macOS junk, OpenCore logs,
+    unreferenced Golden Gate tree files, then old backups (the
+    newest keep_backups of each kind are kept). Tahoe's tree only
+    contributes junk/logs/old config backups -- its kexts, drivers,
+    ACPI and Resources are never candidates, referenced or not.
+    """
+    efi_dir = Path(efi_dir)
+    plan = CleanupPlan()
+    if not efi_dir.is_dir():
+        return plan
+    seen = set()
+
+    def add(item):
+        if item and item.path not in seen:
+            seen.add(item.path)
+            plan.items.append(item)
+
+    # Junk anywhere under EFI (not inside kext bundles: their
+    # contents are Tahoe/GG boot material, leave them alone).
+    for path in sorted(efi_dir.rglob("*")):
+        if any(part.endswith(".kext") for part in path.parts):
+            continue
+        if path.name in _JUNK_NAMES or path.name.startswith("._"):
+            add(_cleanup_item(path, "junk", "macOSのゴミファイル"))
+    # OpenCore debug logs in EFI root and each OC tree.
+    for folder in [efi_dir] + [d for d in efi_dir.iterdir()
+                               if d.is_dir() and not d.is_symlink()]:
+        for path in sorted(folder.iterdir()):
+            if path.is_file() and _LOG_RE.match(path.name):
+                add(_cleanup_item(path, "log", "OpenCoreログ"))
+    # Unreferenced Golden Gate tree files (GG tree only).
+    gg_dir = _case_insensitive_child(efi_dir, GG_OC_DIR)
+    if gg_dir is not None and not gg_dir.is_symlink():
+        try:
+            gg_config = plistlib.loads(
+                (gg_dir / "config.plist").read_bytes())
+        except Exception:
+            gg_config = None
+        if gg_config is not None:
+            enabled_kexts = {str(e.get("BundlePath", "")).split("/")[0]
+                             for e in gg_config.get("Kernel", {})
+                             .get("Add", []) or []
+                             if isinstance(e, dict)
+                             and e.get("Enabled", True)}
+            enabled_kexts |= set(GG_KEXTS)
+            kexts_dir = gg_dir / "Kexts"
+            if kexts_dir.is_dir():
+                for bundle in sorted(kexts_dir.iterdir()):
+                    if bundle.name not in enabled_kexts:
+                        add(_cleanup_item(
+                            bundle, "gg-unreferenced",
+                            "GG configで無効/未参照のkext"))
+            enabled_drivers = {Path(str(e.get("Path", ""))).name
+                               for e in gg_config.get("UEFI", {})
+                               .get("Drivers", []) or []
+                               if isinstance(e, dict)
+                               and e.get("Enabled", True)}
+            drivers_dir = gg_dir / "Drivers"
+            if drivers_dir.is_dir():
+                for driver in sorted(drivers_dir.iterdir()):
+                    if driver.is_file() \
+                            and driver.name not in enabled_drivers:
+                        add(_cleanup_item(
+                            driver, "gg-unreferenced",
+                            "GG configで無効/未参照のドライバ"))
+            picker_external = gg_config.get("Misc", {}).get(
+                "Boot", {}).get("PickerMode") == "External" \
+                and "OpenCanopy.efi" in enabled_drivers
+            for folder, reason in (
+                    ("Tools", "GG側Toolsは標準で空"),
+                    ("Audio", "GG側Audioは未使用"),
+                    ("Resources", "Builtinピッカーでは不要")):
+                if folder == "Resources" and picker_external:
+                    continue
+                target = gg_dir / folder
+                if target.is_dir():
+                    for child in sorted(target.iterdir()):
+                        add(_cleanup_item(child, "gg-unreferenced",
+                                          reason))
+    # Old config backups per OC tree, newest kept.
+    for name in (SHIM_OC_DIR, TAHOE_OC_DIR, GG_OC_DIR):
+        folder = _case_insensitive_child(efi_dir, name)
+        if folder is None or folder.is_symlink() or not folder.is_dir():
+            continue
+        backups = sorted(
+            (p for p in folder.glob("config.plist.bak-*")
+             if p.is_file() and not p.is_symlink()),
+            key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in backups[keep_backups:]:
+            add(_cleanup_item(old, "old-backup",
+                              "古いconfigバックアップ (最新は保持)"))
+    # Whole-EFI backups beside EFI/ (backup_esp), newest kept.
+    siblings = sorted(
+        (p for p in efi_dir.parent.glob(f"{efi_dir.name}.bak-*")
+         if p.is_dir() and not p.is_symlink()),
+        key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in siblings[keep_backups:]:
+        add(_cleanup_item(old, "old-backup",
+                          "古いESP全体バックアップ (最新は保持)"))
+    order = {"junk": 0, "log": 1, "gg-unreferenced": 2, "old-backup": 3}
+    plan.items.sort(key=lambda i: (order[i.category], -i.size_bytes))
+    return plan
+
+
+@dataclass
+class CleanupReport:
+    planned: list[CleanupItem] = field(default_factory=list)
+    deleted: list[CleanupItem] = field(default_factory=list)
+    freed_bytes: int = 0
+    needed_bytes: int = 0
+    free_bytes: int = 0
+
+    @property
+    def sufficient(self) -> bool:
+        return self.free_bytes + self.freed_bytes >= self.needed_bytes
+
+    def render(self) -> str:
+        lines = []
+        if self.planned:
+            lines.append(CleanupPlan(self.planned).render())
+        if self.deleted:
+            lines.append(
+                f"ESP自動掃除: {len(self.deleted)}件削除、"
+                f"{self.freed_bytes / 1048576:.1f}MiB確保")
+            lines += [f"  削除: {i.render()}" for i in self.deleted]
+        return "\n".join(lines)
+
+
+def _delete_cleanup_item(efi_dir: Path, item: CleanupItem) -> int:
+    path = Path(item.path)
+    # Re-validate scope at deletion time: inside EFI/, or a sibling
+    # whole-EFI backup; never a link, never Tahoe boot material
+    # (categories are the only ones esp_cleanup_plan produces).
+    inside = efi_dir in path.parents
+    sibling_backup = path.parent == efi_dir.parent \
+        and path.name.startswith(f"{efi_dir.name}.bak-")
+    if not (inside or sibling_backup) or path.is_symlink() \
+            or item.category not in ("junk", "log", "gg-unreferenced",
+                                     "old-backup"):
+        raise ValueError(f"掃除対象として不正です: {item.path}")
+    if not path.exists():
+        return 0
+    size = tree_size(path)
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+    return size
+
+
+def esp_cleanup_apply(efi_dir: Path, plan: CleanupPlan,
+                      needed_bytes: int | None = None,
+                      free_bytes: int = 0) -> CleanupReport:
+    """Delete enumerated candidates, only as far as needed.
+
+    With needed_bytes set, deletion stops once free+freed reaches
+    it (backups are sacrificed last and kept when possible).
+    """
+    efi_dir = Path(efi_dir)
+    report = CleanupReport(planned=list(plan.items),
+                           needed_bytes=needed_bytes or 0,
+                           free_bytes=free_bytes)
+    for item in plan.items:
+        if needed_bytes is not None and report.sufficient:
+            break
+        freed = _delete_cleanup_item(efi_dir, item)
+        if freed or not Path(item.path).exists():
+            report.deleted.append(item)
+            report.freed_bytes += freed
+    return report
+
+
+def ensure_esp_space(efi_dir: Path, needed_bytes: int,
+                     free_bytes: int | None = None) -> CleanupReport:
+    """Automatic ESP space ensuring (standard behaviour).
+
+    No-op when free space already suffices -- nothing is deleted
+    speculatively. Otherwise the candidates are enumerated (in the
+    report, for the GUI/CLI to show) and deleted in sacrifice
+    order until the need is met or candidates run out; the caller
+    then priority-trims whatever still does not fit.
+    """
+    efi_dir = Path(efi_dir)
+    if free_bytes is None:
+        free_bytes = shutil.disk_usage(efi_dir).free
+    report = CleanupReport(needed_bytes=needed_bytes,
+                           free_bytes=free_bytes)
+    if free_bytes >= needed_bytes:
+        return report
+    plan = esp_cleanup_plan(efi_dir)
+    return esp_cleanup_apply(efi_dir, plan, needed_bytes, free_bytes)
 
 
 @dataclass
@@ -1162,42 +2048,62 @@ class EspAssessment:
     separate_fits: bool
     recommendation: str   # "separate" | "merge"
     refind_bytes: int = REFIND_ESP_BYTES
+    cleanup_bytes: int = 0
+    excluded: tuple = ()          # SlimItems priority-trimmed out
 
     def render(self) -> str:
         mib = 1024 * 1024
-        return (f"ESP free {self.free_bytes / mib:.0f}MiB; separate "
+        text = (f"ESP free {self.free_bytes / mib:.0f}MiB; separate "
                 f"(slim) needs {self.slim_bytes / mib:.0f}MiB + rEFInd "
                 f"entry {self.refind_bytes / mib:.1f}MiB, full OC "
                 f"copy would need {self.full_bytes / mib:.0f}MiB; "
                 f"recommended config mode: {self.recommendation}")
+        if self.cleanup_bytes:
+            text += (f"; ESP自動掃除候補 "
+                     f"{self.cleanup_bytes / mib:.1f}MiB"
+                     " (ログ/旧バックアップ等、必要時のみ削除)")
+        if self.excluded:
+            text += "; 優先順位で除外: " + ", ".join(
+                i.render() for i in self.excluded)
+        return text
 
 
 def assess_esp(efi_dir: Path, free_bytes: int,
                headroom_bytes: int = 8 * 1024 * 1024) -> EspAssessment:
     """Decide separate vs merge from measured ESP free space.
 
-    Separate mode is preferred, but only when the slim tree plus the
-    rEFInd entry fits with headroom left for config backups;
-    otherwise merge mode (one config, a few kexts added) is the
-    recommendation.
+    Separate mode is preferred and now fits whenever essential +
+    GPU/input fit after automatic cleanup (logs/old backups) and
+    priority trimming of audio/Wi-Fi/Bluetooth/other; excluded
+    items are named in the assessment. Merge is recommended only
+    when even that core does not fit.
     """
     efi_dir = Path(efi_dir)
     tahoe_dir = tahoe_oc_dir(efi_dir)   # OC, or OC-Tahoe post-shim
     config = plistlib.loads((tahoe_dir / "config.plist").read_bytes())
     slim = slim_oc_size(tahoe_dir, config)
     full = tree_size(tahoe_dir)
-    fits = slim + REFIND_ESP_BYTES + headroom_bytes <= free_bytes
+    cleanup = esp_cleanup_plan(efi_dir).total_bytes
+    plan = slim_oc_plan(tahoe_dir, config,
+                        free_bytes=free_bytes + cleanup,
+                        reserve_bytes=REFIND_ESP_BYTES + headroom_bytes)
+    fits = plan.fits
     return EspAssessment(free_bytes=free_bytes, slim_bytes=slim,
                          full_bytes=full, separate_fits=fits,
-                         recommendation="separate" if fits else "merge")
+                         recommendation="separate" if fits else "merge",
+                         cleanup_bytes=cleanup,
+                         excluded=tuple(plan.excluded))
 
 
-def copy_slim_oc_tree(oc_dir: Path, gg_dir: Path, config: dict) -> int:
-    """Copy only slim_oc_files into gg_dir; returns bytes copied."""
+def copy_slim_oc_tree(oc_dir: Path, gg_dir: Path, config: dict,
+                      plan: SlimPlan | None = None) -> int:
+    """Copy the slim plan's included files; returns bytes copied."""
     oc_dir, gg_dir = Path(oc_dir), Path(gg_dir)
+    if plan is None:
+        plan = slim_oc_plan(oc_dir, config)
     copied = 0
-    for rel in slim_oc_files(oc_dir, config):
-        src, dst = oc_dir / rel, gg_dir / rel
+    for item in plan.included:
+        src, dst = oc_dir / item.rel, gg_dir / item.rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
             shutil.copytree(src, dst, dirs_exist_ok=True)

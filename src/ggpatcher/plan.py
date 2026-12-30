@@ -105,6 +105,17 @@ def make_plan(disk: DiskState, size_gib: int, name: str = "Golden Gate") -> Plan
         "(/EFI/OC-GoldenGate/OpenCore.efi), scanfor manual. "
         "Restore removes the shim, renames OC-Tahoe back to OC "
         "and puts the kept BOOTx64.efi back.",
+        "Picker narrowing: each OpenCore shows only its own system "
+        "(HideAuxiliary, InstanceIdentifier, APFS-only ScanPolicy, "
+        ".contentVisibility in both Preboot/Recovery -- spacebar "
+        "included); first Golden Gate boot verbose (-v).",
+        "ESP space ensured automatically: cleanup of logs/old "
+        "backups (enumerated first, never Tahoe boot material), "
+        "then priority trimming essential > GPU/input > audio > "
+        "Wi-Fi/Bluetooth > other, exclusions reported.",
+        "Volume names: 'Golden Gate' / 'Golden Gate - Data'; "
+        "bundle GoldenGatePatcher.app into the Golden Gate Data "
+        "volume's /Applications for patch work inside Golden Gate.",
         "bless the Golden Gate System snapshot; the rEFInd menu then "
         "offers both Tahoe (default) and Golden Gate.",
     ]

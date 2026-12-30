@@ -34,6 +34,16 @@ class Options:
     basesystem: str = ""             # Tahoe BaseSystem.dmg for USB
     work: str = ""                   # assembly work folder
     config_mode: str = "separate"    # separate (recommended) | merge
+    # First Golden Gate boot verbose (-v) so a stall/panic shows
+    # where it stopped; GUI toggle, default on, turn off after a
+    # confirmed boot (separate mode only -- NVRAM is shared).
+    verbose_boot: bool = True
+    # Bundle GoldenGatePatcher.app into the Golden Gate Data
+    # volume's /Applications at first assembly, so patch work
+    # (Tahoe import, Wi-Fi choice, ESP/picker adjustment) can be
+    # done from inside Golden Gate. GUI standard, default on.
+    bundle_assistant_app: bool = True
+    assistant_app: str = ""          # .app path; empty = auto-detect
     whole_disk: str = "disk0"        # disk holding Tahoe, e.g. disk0
     tahoe_container: str = ""        # Tahoe APFS container store, disk0s2
     tahoe_container_gib: int = 0     # 0 = not measured yet
@@ -45,6 +55,17 @@ class Options:
             problems.append(f"mode must be one of {MODES}")
         if self.config_mode not in CONFIG_MODES:
             problems.append(f"config_mode must be one of {CONFIG_MODES}")
+        if not isinstance(self.verbose_boot, bool):
+            problems.append("verbose_boot must be true or false")
+        if not isinstance(self.bundle_assistant_app, bool):
+            problems.append("bundle_assistant_app must be true or false")
+        # Volume naming standard: the Golden Gate side is always
+        # recognisable as "Golden Gate" (System/Data/entry name),
+        # never confused with Tahoe's volumes.
+        if "Golden Gate" not in (self.partition_name or ""):
+            problems.append(
+                "partition_name must contain 'Golden Gate' "
+                "(volume naming standard)")
         if self.size_gib < MIN_SIZE_GIB:
             problems.append(f"size_gib below the {MIN_SIZE_GIB}GiB minimum")
         if self.gpu_family != "auto" and self.gpu_family not in FAMILIES:

@@ -63,7 +63,8 @@ def _options_from(args) -> Options:
                   "container", "partition_name", "usb_device", "esp_dir",
                   "basesystem", "work", "config_mode", "whole_disk",
                   "tahoe_container", "tahoe_container_gib",
-                  "tahoe_free_gib"):
+                  "tahoe_free_gib", "verbose_boot",
+                  "bundle_assistant_app", "assistant_app"):
         value = getattr(args, field, None)
         if value not in (None, ""):
             setattr(opts, field, value)
@@ -137,6 +138,16 @@ def cmd_install(args) -> int:
               "the firmware entry \\EFI\\OC\\OpenCore.efi "
               "becomes the rEFInd shim)")
         print(esp_mod.refind_plan().render())
+        print("標準動作: 各ピッカーには対応OSだけ表示 "
+              "(HideAuxiliary+InstanceIdentifier+APFSのみScanPolicy+"
+              ".contentVisibility、スペースキーでも他方は出ない)、"
+              "GG側OCはTahoe構成基礎+GG差分のみ、ESP空きは自動確保 "
+              "(ログ/旧バックアップ掃除→優先順位 必須>GPU/入力>"
+              "音声>Wi-Fi/Bluetooth>その他 で絞り込み、除外は表示)、"
+              f"初回verbose (-v) {'ON' if opts.verbose_boot else 'OFF'}、"
+              "ボリューム名は Golden Gate / Golden Gate - Data、"
+              "アシスタントApp同梱 "
+              f"{'ON (GG側Dataの/Applications)' if opts.bundle_assistant_app else 'OFF'}")
     else:
         print(f"Existing ESP: {opts.esp_device or '(unspecified)'} "
               "(backed up, then merged; Tahoe keeps booting from it)")
@@ -510,8 +521,15 @@ def cmd_import_tahoe(args) -> int:
     if not esp_free:
         import shutil
         esp_free = shutil.disk_usage(efi).free
+    # Standard automatic ESP ensuring: cleanup candidates are
+    # enumerated in the plan before any deletion, then priority
+    # trimming (essential > GPU/input > audio > Wi-Fi/Bluetooth).
+    cleanup = esp_mod.esp_cleanup_plan(efi)
     plan = import_tahoe.plan_import(
-        inv, kexts, acpi, wifi, esp_free_bytes=esp_free)
+        inv, kexts, acpi, wifi, esp_free_bytes=esp_free,
+        auto_trim=not args.no_auto_trim,
+        cleanup_bytes=cleanup.total_bytes,
+        cleanup_items=[i.render() for i in cleanup.items])
     print(f"Wi-Fi選択: {wifi} ({inv.wifi_reason})")
     print(plan.render())
     if args.import_command == "plan":
@@ -536,9 +554,499 @@ def cmd_import_tahoe(args) -> int:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 3
     print(f"ESP backup: {result['backup']}")
+    if result.get("cleanup_deleted"):
+        print("ESP自動掃除で削除: "
+              + ", ".join(result["cleanup_deleted"])
+              + f" ({result['cleanup_freed_bytes'] / 1048576:.1f}MiB確保)")
+    if result.get("dropped"):
+        print("優先順位で除外: " + ", ".join(result["dropped"]))
     print(f"copied: {', '.join(result['copied']) or '(none)'}")
     print("OK: Tahoe configuration imported into OC-GoldenGate. "
           "Tahoe tree untouched.")
+    return 0
+
+
+def _backup_esp_tar(efi: Path, backup: Path) -> None:
+    import tarfile
+    if backup.exists():
+        raise FileExistsError(f"backup already exists: {backup}")
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(backup, "w") as tar:
+        tar.add(efi, arcname="EFI")
+
+
+def _picker_config_plan(efi: Path, verbose_boot: bool):
+    """(tahoe path/config/report, gg path/config/report) standard."""
+    import plistlib
+    from . import esp as esp_mod
+    tahoe_dir = esp_mod.tahoe_oc_dir(efi)
+    tahoe_path = tahoe_dir / "config.plist"
+    tahoe = plistlib.loads(tahoe_path.read_bytes())
+    tahoe_new, _changed = esp_mod.prepare_tahoe_config_for_refind(tahoe)
+    tahoe_id = tahoe_new["Misc"]["Boot"].get(
+        "InstanceIdentifier", esp_mod.TAHOE_INSTANCE_ID)
+    gg_path = efi / esp_mod.GG_OC_DIR / "config.plist"
+    gg_new = gg_report = None
+    if gg_path.is_file():
+        gg = plistlib.loads(gg_path.read_bytes())
+        gg_new, gg_report = esp_mod.apply_picker_config(
+            gg, esp_mod.GG_INSTANCE_ID, clear_entries=True,
+            verbose_boot=verbose_boot,
+            nvram_boot_args=esp_mod.read_nvram_boot_args())
+        esp_mod.disable_missing_gg_entries(
+            gg_new, efi / esp_mod.GG_OC_DIR)
+    return (tahoe_path, tahoe, tahoe_new, tahoe_id,
+            gg_path, gg_new, gg_report)
+
+
+def cmd_picker(args) -> int:
+    """Picker narrowing / verbose standard, plan or apply.
+
+    Config side: Tahoe picker shows Tahoe only, Golden Gate
+    picker shows Golden Gate only (HideAuxiliary, distinct
+    InstanceIdentifier, APFS-only ScanPolicy, GG entries cleared),
+    plus the verbose (-v) toggle for Golden Gate. Volume side
+    (when Preboot/Recovery dirs are given): .contentVisibility
+    targeted at the other instance, so the other system and its
+    Recovery stay hidden even with the spacebar.
+    """
+    import plistlib
+    from . import esp as esp_mod
+    efi = Path(args.efi_dir).expanduser()
+    if not (esp_mod.tahoe_oc_dir(efi) / "config.plist").is_file():
+        print(f"REFUSED: Tahoe OpenCore config not found under {efi}",
+              file=sys.stderr)
+        return 2
+    (tahoe_path, tahoe, tahoe_new, tahoe_id,
+     gg_path, gg_new, gg_report) = _picker_config_plan(
+        efi, args.verbose_boot)
+    print(f"Tahoeピッカー: Tahoeのみ表示 "
+          f"(InstanceIdentifier={tahoe_id}, HideAuxiliary, "
+          f"ScanPolicy={tahoe_new['Misc']['Security']['ScanPolicy']} "
+          "APFSのみ)")
+    if gg_new is not None:
+        print(f"Golden Gateピッカー: Golden Gateのみ表示 "
+              f"(InstanceIdentifier={esp_mod.GG_INSTANCE_ID}, "
+              "HideAuxiliary, ScanPolicy="
+              f"{gg_new['Misc']['Security']['ScanPolicy']}, "
+              f"verbose (-v) {'ON' if args.verbose_boot else 'OFF'})")
+        for change in gg_report.changes:
+            print(f"  GG config: {change}")
+    else:
+        print("Golden Gate configがまだありません "
+              "(separate-config / pipeline gg-config で生成)")
+    volumes = []
+    for label, value, hide_id, kind in (
+            ("Tahoe Preboot", args.tahoe_preboot,
+             esp_mod.GG_INSTANCE_ID, "preboot"),
+            ("Tahoe Recovery", args.tahoe_recovery,
+             esp_mod.GG_INSTANCE_ID, "recovery"),
+            ("Golden Gate Preboot", args.gg_preboot, tahoe_id,
+             "preboot"),
+            ("Golden Gate Recovery", args.gg_recovery, tahoe_id,
+             "recovery")):
+        if value:
+            volumes.append((label, Path(value).expanduser(),
+                            hide_id, kind))
+            print(f"{label}: {hide_id}:Disabled を"
+                  ".contentVisibilityへ (他方ピッカーで非表示、"
+                  "スペースキーでも出ない)")
+    if args.picker_command == "plan" or not args.execute:
+        print("Plan only -- nothing was written. "
+              "Apply with --execute --confirm --backup <tar>.")
+        return 0
+    if not args.confirm or not args.backup:
+        print("REFUSED: --confirm and --backup <path.tar> are "
+              "required to apply.", file=sys.stderr)
+        return 2
+    try:
+        _backup_esp_tar(efi, Path(args.backup).expanduser())
+    except (OSError, FileExistsError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
+    if tahoe_new != tahoe:
+        tahoe_path.write_bytes(plistlib.dumps(tahoe_new))
+        print(f"Tahoe config更新: {tahoe_path}")
+    if gg_new is not None:
+        gg_path.write_bytes(plistlib.dumps(gg_new))
+        print(f"Golden Gate config更新: {gg_path} "
+              f"(verbose {'ON' if args.verbose_boot else 'OFF'})")
+    problems = []
+    for label, volume_dir, hide_id, kind in volumes:
+        report = esp_mod.apply_content_visibility(
+            volume_dir, hide_id, kind)
+        for written in report.written:
+            print(f"  {label}: {written} = {hide_id}:Disabled")
+        problems += [f"{label}: {p}" for p in report.problems]
+    if problems:
+        for problem in problems:
+            print(f"REFUSED: {problem}", file=sys.stderr)
+        return 3
+    print("OK: ピッカー絞り込みを適用しました。")
+    return 0
+
+
+def cmd_esp_cleanup(args) -> int:
+    """ESP automatic space ensuring: enumerate, then delete.
+
+    Candidates are always listed before any deletion; Tahoe boot
+    material is never a candidate. With --needed-mib, deletion
+    stops as soon as that much free space is ensured.
+    """
+    import shutil
+    from . import esp as esp_mod
+    efi = Path(args.efi_dir).expanduser()
+    if not efi.is_dir():
+        print(f"REFUSED: EFI folder not found: {efi}", file=sys.stderr)
+        return 2
+    free = shutil.disk_usage(efi).free
+    plan = esp_mod.esp_cleanup_plan(efi)
+    print(f"ESP空き: {free / 1048576:.1f}MiB")
+    print(plan.render())
+    if args.esp_cleanup_command == "plan" or not args.execute:
+        print("Plan only -- nothing was deleted. "
+              "Apply with --execute --confirm.")
+        return 0
+    if not args.confirm:
+        print("REFUSED: --confirm is required to delete.",
+              file=sys.stderr)
+        return 2
+    needed = int(args.needed_mib * 1048576) if args.needed_mib else None
+    if needed is not None and free >= needed:
+        print("既に十分な空きがあるため何も削除しません。")
+        return 0
+    report = esp_mod.esp_cleanup_apply(efi, plan, needed, free)
+    print(report.render())
+    if needed is not None and not report.sufficient:
+        print(f"不足が残ります: 必要 {needed / 1048576:.1f}MiB / "
+              f"確保後 {(free + report.freed_bytes) / 1048576:.1f}MiB。"
+              "優先順位による絞り込みで対応します。")
+    return 0
+
+
+def cmd_separate_config(args) -> int:
+    """Generate/update OC-GoldenGate from Tahoe's configuration."""
+    import shutil
+    from . import esp as esp_mod
+    efi = Path(args.efi_dir).expanduser()
+    tahoe_dir = esp_mod.tahoe_oc_dir(efi)
+    if not (tahoe_dir / "config.plist").is_file():
+        print(f"REFUSED: Tahoe OpenCore config not found under {efi}",
+              file=sys.stderr)
+        return 2
+    import plistlib
+    tahoe_config = plistlib.loads(
+        (tahoe_dir / "config.plist").read_bytes())
+    free = int(args.esp_free_mib * 1048576) if args.esp_free_mib \
+        else shutil.disk_usage(efi).free
+    plan = esp_mod.slim_oc_plan(tahoe_dir, tahoe_config,
+                                free_bytes=free,
+                                reserve_bytes=512 * 1024)
+    print("GG側OCはTahoe構成 (Kext/ACPI/Drivers/設定/SMBIOS) を基礎に、"
+          "GG必須差分 (HaoExec、DummyPowerManagement、AICPM無効、"
+          "ピッカー絞り込み、verbose) だけ上書きします。")
+    print(plan.render())
+    print(esp_mod.esp_cleanup_plan(efi).render())
+    print(f"verbose (-v): {'ON (初回既定)' if args.verbose_boot else 'OFF'}")
+    if args.separate_command == "plan" or not args.execute:
+        print("Plan only -- nothing was written. "
+              "Apply with --execute --confirm --backup <tar>.")
+        return 0
+    if not args.confirm or not args.backup:
+        print("REFUSED: --confirm and --backup <path.tar> are "
+              "required to apply.", file=sys.stderr)
+        return 2
+    try:
+        _backup_esp_tar(efi, Path(args.backup).expanduser())
+        report = esp_mod.install_separate_config(
+            efi, args.gpu_family, backup=False,
+            verbose_boot=args.verbose_boot, esp_free_bytes=free)
+    except (OSError, ValueError, FileExistsError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
+    if report.cleanup.deleted:
+        print(report.cleanup.render())
+    if report.excluded:
+        print("優先順位で除外: " + ", ".join(report.excluded))
+    print(f"OK: {report.gg_config} を生成/更新しました "
+          f"(verbose {'ON' if report.verbose_boot else 'OFF'})。")
+    return 0
+
+
+def cmd_assistant_app(args) -> int:
+    """Bundle GoldenGatePatcher.app into GG Data /Applications."""
+    from . import assistant_app
+    source = assistant_app.find_assistant_app(args.app)
+    print(f"アシスタントApp: {source or '(見つかりません)'}")
+    print(f"配置先: {args.data_volume_dir}/Applications/"
+          f"{assistant_app.APP_NAME} "
+          "(Golden Gate起動後はLaunchpad / Finderの"
+          "「アプリケーション」から起動)")
+    if args.assistant_command == "plan" or not args.execute:
+        print("Plan only -- nothing was written. "
+              "Apply with --execute --confirm.")
+        return 0
+    if not args.confirm:
+        print("REFUSED: --confirm is required.", file=sys.stderr)
+        return 2
+    try:
+        report = assistant_app.install_assistant_app(
+            Path(args.data_volume_dir).expanduser(), source)
+    except (OSError, ValueError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
+    print(report.render())
+    return 0
+
+
+def _apfs_groups(partition_name: str):
+    """(tahoe group, gg group, problems) via diskutil, read-only."""
+    from . import container as container_mod
+    from .pipeline import _diskutil_plist
+    apfs_list = _diskutil_plist(["apfs", "list", "-plist"])
+    root_info = _diskutil_plist(["info", "-plist", "/"])
+    running = (root_info.get("APFSContainerReference")
+               or root_info.get("ContainerReference") or "")
+    return container_mod.find_volume_groups(
+        apfs_list, running, partition_name)
+
+
+def cmd_pipeline_gg_config(args) -> int:
+    """Pipeline stage: GG OpenCore from Tahoe's configuration."""
+    import plistlib
+    import shutil
+    from . import esp as esp_mod
+    work = Path(args.work)
+    marker_dir = work / "gg-config"
+    if args.config_mode != "separate":
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        (marker_dir / "gg-config-skipped-merge.json").write_text(
+            json.dumps({"config_mode": args.config_mode,
+                        "skipped": "merge mode shares one config"}) + "\n")
+        print("GG側OC生成: マージ方式のため不要。スキップを記録しました。")
+        return 0
+    if not (work / "backup" / "esp-backup.tar").exists():
+        print("REFUSED: ESPバックアップが無いためGG側OCを生成しません。",
+              file=sys.stderr)
+        return 3
+    gpu_family = args.gpu_family if args.gpu_family != "auto" \
+        else "generic-software"
+    with esp_mod.borrow_esp_mount(args.esp_device) as mount:
+        if not mount:
+            print(f"REFUSED: ESP {args.esp_device} を確認できません。",
+                  file=sys.stderr)
+            return 3
+        efi = Path(mount) / "EFI"
+        try:
+            gg_dir = efi / esp_mod.GG_OC_DIR
+            if gg_dir.exists() and not (
+                    (gg_dir / "config.plist").is_file()
+                    and (gg_dir / "OpenCore.efi").is_file()):
+                print(f"REFUSED: {gg_dir} はあるがconfig.plist/"
+                      "OpenCore.efiがありません。想定外のため停止します。",
+                      file=sys.stderr)
+                return 3
+            if gg_dir.exists():
+                # Existing tree (e.g. real-machine run / import):
+                # keep its files and entries, re-apply only the
+                # standard picker/verbose settings.
+                (_tp, tahoe, tahoe_new, _tid,
+                 gg_path, gg_new, _rep) = _picker_config_plan(
+                     efi, args.verbose_boot)
+                if tahoe_new != tahoe:
+                    _tp.write_bytes(plistlib.dumps(tahoe_new))
+                if gg_new is not None:
+                    gg_path.write_bytes(plistlib.dumps(gg_new))
+                record = {"existing_tree_kept": True,
+                          "verbose_boot": args.verbose_boot}
+                print("GG側OCは既存ツリーを保持し、ピッカー絞り込み/"
+                      f"verbose ({'ON' if args.verbose_boot else 'OFF'})"
+                      "だけ再適用しました。")
+            else:
+                free = shutil.disk_usage(efi).free
+                report = esp_mod.install_separate_config(
+                    efi, gpu_family, backup=False,
+                    verbose_boot=args.verbose_boot,
+                    esp_free_bytes=free)
+                if report.cleanup.deleted:
+                    print(report.cleanup.render())
+                if report.excluded:
+                    print("優先順位で除外: "
+                          + ", ".join(report.excluded))
+                record = {"gg_config": report.gg_config,
+                          "verbose_boot": report.verbose_boot,
+                          "excluded": report.excluded,
+                          "cleanup_deleted": [
+                              i.path for i in report.cleanup.deleted]}
+                print(f"GG側OCを生成しました: {report.gg_config} "
+                      "(Tahoe構成基礎、ピッカーはGolden Gateのみ、"
+                      f"verbose {'ON' if args.verbose_boot else 'OFF'})")
+        except (OSError, ValueError) as exc:
+            print(f"REFUSED: GG側OC生成に失敗 ({exc})。",
+                  file=sys.stderr)
+            return 3
+    marker_dir.mkdir(parents=True, exist_ok=True)
+    (marker_dir / "gg-config.json").write_text(
+        json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+    return 0
+
+
+def cmd_pipeline_picker(args) -> int:
+    """Pipeline stage: picker narrowing + volume naming post-assembly."""
+    import plistlib
+    import subprocess
+    from . import container as container_mod
+    from . import esp as esp_mod
+    work = Path(args.work)
+    marker_dir = work / "picker"
+    if args.config_mode != "separate":
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        (marker_dir / "picker-skipped-merge.json").write_text(
+            json.dumps({"config_mode": args.config_mode,
+                        "skipped": "merge mode has one picker"}) + "\n")
+        print("ピッカー絞り込み: マージ方式のため不要。"
+              "スキップを記録しました。")
+        return 0
+    try:
+        tahoe, gg, problems = _apfs_groups(args.partition_name)
+    except (OSError, ValueError) as exc:
+        print(f"REFUSED: ボリュームを確認できません ({exc})。",
+              file=sys.stderr)
+        return 3
+    if problems or tahoe is None or gg is None:
+        print("REFUSED: " + "; ".join(problems), file=sys.stderr)
+        return 3
+    notes, rename_device = container_mod.volume_name_report(
+        gg, args.partition_name)
+    for note in notes:
+        print(note)
+    record = {"tahoe_container": tahoe.container,
+              "gg_container": gg.container,
+              "gg_system_name": gg.name("System"),
+              "gg_data_name": gg.name("Data"),
+              "verbose_boot": args.verbose_boot,
+              "visibility_written": []}
+    # Data volume name standard (sealed System is never renamed).
+    if rename_device:
+        want = container_mod.gg_volume_names(
+            args.partition_name)["Data"]
+        proc = subprocess.run(
+            ["diskutil", "rename", rename_device, want],
+            capture_output=True, text=True)
+        if proc.returncode != 0:
+            print(f"REFUSED: Dataボリューム {rename_device} を "
+                  f"{want!r} へリネームできません "
+                  f"({proc.stderr.strip() or proc.stdout.strip()})。",
+                  file=sys.stderr)
+            return 3
+        record["gg_data_name"] = want
+        print(f"Dataボリュームを {want!r} へリネームしました。")
+    # Config standard on the ESP (hao posts may have overwritten).
+    with esp_mod.borrow_esp_mount(args.esp_device) as mount:
+        if not mount:
+            print(f"REFUSED: ESP {args.esp_device} を確認できません。",
+                  file=sys.stderr)
+            return 3
+        efi = Path(mount) / "EFI"
+        backup = work / "backup" / "esp-before-picker.tar"
+        if not backup.exists():
+            _backup_esp_tar(efi, backup)
+        (tahoe_path, tahoe_cfg, tahoe_new, tahoe_id,
+         gg_path, gg_new, _rep) = _picker_config_plan(
+             efi, args.verbose_boot)
+        if tahoe_new != tahoe_cfg:
+            tahoe_path.write_bytes(plistlib.dumps(tahoe_new))
+        if gg_new is not None:
+            gg_path.write_bytes(plistlib.dumps(gg_new))
+        record["tahoe_instance_id"] = tahoe_id
+    # .contentVisibility in both systems' Preboot/Recovery.
+    for group, hide_id, label in (
+            (tahoe, esp_mod.GG_INSTANCE_ID, "Tahoe"),
+            (gg, tahoe_id, "Golden Gate")):
+        for role in ("Preboot", "Recovery"):
+            device = group.device(role)
+            if not device:
+                print(f"REFUSED: {label} {role}ボリュームがありません。",
+                      file=sys.stderr)
+                return 3
+            with esp_mod.borrow_volume_mount(device) as mount:
+                if not mount:
+                    print(f"REFUSED: {label} {role} ({device}) を"
+                          "マウントできません。", file=sys.stderr)
+                    return 3
+                report = esp_mod.apply_content_visibility(
+                    Path(mount), hide_id, role.lower())
+            if report.problems:
+                print("REFUSED: " + "; ".join(report.problems),
+                      file=sys.stderr)
+                return 3
+            record["visibility_written"] += report.written
+            print(f"{label} {role}: {hide_id}:Disabled を適用 "
+                  f"({len(report.written)}ファイル更新)")
+    marker_dir.mkdir(parents=True, exist_ok=True)
+    (marker_dir / "picker-applied.json").write_text(
+        json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+    print("ピッカー絞り込み完了: TahoeピッカーにはTahoeのみ、"
+          "Golden GateピッカーにはGolden Gateのみ表示されます "
+          "(スペースキーでも他方は出ません)。")
+    return 0
+
+
+def cmd_pipeline_assistant_app(args) -> int:
+    """Pipeline stage: bundle the assistant app into GG Data."""
+    import os
+    from . import assistant_app
+    from . import esp as esp_mod
+    work = Path(args.work)
+    marker_dir = work / "assistant-app"
+    marker_dir.mkdir(parents=True, exist_ok=True)
+    if args.no_bundle:
+        (marker_dir / "assistant-skipped-off.json").write_text(
+            json.dumps({"skipped": "bundle_assistant_app off"}) + "\n")
+        print("アシスタントApp同梱: オプションでOFFのためスキップ。")
+        return 0
+    source = assistant_app.find_assistant_app(args.assistant_app)
+    if source is None:
+        record = {"skipped": "GoldenGatePatcher.app not found"}
+        (marker_dir / "assistant.json").write_text(
+            json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+        print("アシスタントApp同梱: GoldenGatePatcher.appが見つから"
+              "ないためスキップを記録しました (組立自体は完了。"
+              "GUIから実行すると同梱されます)。")
+        return 0
+    try:
+        _tahoe, gg, problems = _apfs_groups(args.partition_name)
+    except (OSError, ValueError) as exc:
+        print(f"REFUSED: ボリュームを確認できません ({exc})。",
+              file=sys.stderr)
+        return 3
+    if problems or gg is None:
+        print("REFUSED: " + "; ".join(problems), file=sys.stderr)
+        return 3
+    device = gg.device("Data")
+    with esp_mod.borrow_volume_mount(device) as mount:
+        if not mount:
+            print(f"REFUSED: Golden Gate Data ({device}) を"
+                  "マウントできません。", file=sys.stderr)
+            return 3
+        try:
+            report = assistant_app.install_assistant_app(
+                Path(mount), source,
+                owner=os.environ.get("GG_ORIGINAL_USER", ""))
+        except (OSError, ValueError) as exc:
+            print(f"REFUSED: アシスタントApp配置に失敗 ({exc})。",
+                  file=sys.stderr)
+            return 3
+    record = {"source": report.source,
+              "destination": f"/Applications/{assistant_app.APP_NAME}",
+              "version": report.version,
+              "installed": report.installed,
+              "already_current": report.already_current,
+              "launch": "Golden Gate起動後、Launchpad / Finderの"
+                        "「アプリケーション」からGoldenGatePatcher"}
+    (marker_dir / "assistant.json").write_text(
+        json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+    print(report.render())
     return 0
 
 
@@ -629,6 +1137,20 @@ def main(argv=None) -> int:
         parser.add_argument("--tahoe-container", default="")
         parser.add_argument("--tahoe-container-gib", type=int, default=None)
         parser.add_argument("--tahoe-free-gib", type=int, default=None)
+        parser.add_argument("--verbose-boot", action=argparse.BooleanOptionalAction,
+                            default=None,
+                            help="first Golden Gate boot verbose (-v); "
+                                 "default on, --no-verbose-boot after "
+                                 "a confirmed boot")
+        parser.add_argument("--bundle-assistant-app",
+                            action=argparse.BooleanOptionalAction,
+                            default=None,
+                            help="bundle GoldenGatePatcher.app into "
+                                 "Golden Gate Data /Applications "
+                                 "(default on)")
+        parser.add_argument("--assistant-app", default="",
+                            help="path to GoldenGatePatcher.app to "
+                                 "bundle (default: auto-detect)")
 
     i = sub.add_parser("install")
     add_options(i)
@@ -675,6 +1197,37 @@ def main(argv=None) -> int:
     rf.add_argument("--config-mode", default="separate",
                     choices=["separate", "merge"])
     rf.set_defaults(fn=cmd_pipeline_refind)
+    gc = pl_sub.add_parser(
+        "gg-config",
+        help="Golden Gate OpenCore from Tahoe's configuration "
+             "(ESP auto-ensuring, picker narrowing, verbose)")
+    gc.add_argument("--work", required=True)
+    gc.add_argument("--esp-device", required=True)
+    gc.add_argument("--config-mode", default="separate",
+                    choices=["separate", "merge"])
+    gc.add_argument("--gpu-family", default="auto")
+    gc.add_argument("--verbose-boot",
+                    action=argparse.BooleanOptionalAction, default=True)
+    gc.set_defaults(fn=cmd_pipeline_gg_config)
+    pk = pl_sub.add_parser(
+        "picker",
+        help="picker narrowing (.contentVisibility) + volume naming")
+    pk.add_argument("--work", required=True)
+    pk.add_argument("--esp-device", required=True)
+    pk.add_argument("--config-mode", default="separate",
+                    choices=["separate", "merge"])
+    pk.add_argument("--partition-name", default="Golden Gate")
+    pk.add_argument("--verbose-boot",
+                    action=argparse.BooleanOptionalAction, default=True)
+    pk.set_defaults(fn=cmd_pipeline_picker)
+    aa = pl_sub.add_parser(
+        "assistant-app",
+        help="bundle GoldenGatePatcher.app into GG Data /Applications")
+    aa.add_argument("--work", required=True)
+    aa.add_argument("--partition-name", default="Golden Gate")
+    aa.add_argument("--assistant-app", default="")
+    aa.add_argument("--no-bundle", action="store_true")
+    aa.set_defaults(fn=cmd_pipeline_assistant_app)
 
     it = sub.add_parser(
         "import-tahoe",
@@ -701,6 +1254,9 @@ def main(argv=None) -> int:
                         help="comma-separated ACPI paths")
         ip.add_argument("--backup", default="",
                         help="ESP backup tar path (outside the ESP)")
+        ip.add_argument("--no-auto-trim", action="store_true",
+                        help="refuse on ESP shortfall instead of the "
+                             "standard cleanup + priority trimming")
         ip.add_argument("--execute", action="store_true")
         ip.add_argument("--confirm", action="store_true")
         ip.set_defaults(fn=cmd_import_tahoe)
@@ -724,6 +1280,80 @@ def main(argv=None) -> int:
         rp.add_argument("--execute", action="store_true")
         rp.add_argument("--confirm", action="store_true")
         rp.set_defaults(fn=cmd_refind)
+
+    pk_top = sub.add_parser(
+        "picker",
+        help="picker narrowing standard: each OpenCore shows only "
+             "its own system; verbose (-v) toggle for Golden Gate")
+    pk_sub = pk_top.add_subparsers(dest="picker_command", required=True)
+    for name in ("plan", "apply"):
+        pp = pk_sub.add_parser(name)
+        pp.add_argument("--efi-dir", default="/Volumes/EFI/EFI")
+        pp.add_argument("--verbose-boot",
+                        action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help="Golden Gate verbose boot (default on "
+                             "for first install)")
+        pp.add_argument("--tahoe-preboot", default="")
+        pp.add_argument("--tahoe-recovery", default="")
+        pp.add_argument("--gg-preboot", default="")
+        pp.add_argument("--gg-recovery", default="")
+        pp.add_argument("--backup", default="")
+        pp.add_argument("--execute", action="store_true")
+        pp.add_argument("--confirm", action="store_true")
+        pp.set_defaults(fn=cmd_picker)
+
+    ec = sub.add_parser(
+        "esp-cleanup",
+        help="ESP automatic space ensuring: enumerate cleanup "
+             "candidates (logs/old backups/unreferenced GG files), "
+             "delete only as far as needed; Tahoe boot material "
+             "is never a candidate")
+    ec_sub = ec.add_subparsers(dest="esp_cleanup_command", required=True)
+    for name in ("plan", "apply"):
+        ep = ec_sub.add_parser(name)
+        ep.add_argument("--efi-dir", default="/Volumes/EFI/EFI")
+        ep.add_argument("--needed-mib", type=float, default=0,
+                        help="free space to ensure; deletion stops "
+                             "once reached")
+        ep.add_argument("--execute", action="store_true")
+        ep.add_argument("--confirm", action="store_true")
+        ep.set_defaults(fn=cmd_esp_cleanup)
+
+    sc = sub.add_parser(
+        "separate-config",
+        help="generate/update OC-GoldenGate from Tahoe's "
+             "configuration (priority trimming + ESP auto-ensuring)")
+    sc_sub = sc.add_subparsers(dest="separate_command", required=True)
+    for name in ("plan", "apply"):
+        sp = sc_sub.add_parser(name)
+        sp.add_argument("--efi-dir", default="/Volumes/EFI/EFI")
+        sp.add_argument("--gpu-family", default="generic-software")
+        sp.add_argument("--verbose-boot",
+                        action=argparse.BooleanOptionalAction,
+                        default=True)
+        sp.add_argument("--esp-free-mib", type=float, default=0)
+        sp.add_argument("--backup", default="")
+        sp.add_argument("--execute", action="store_true")
+        sp.add_argument("--confirm", action="store_true")
+        sp.set_defaults(fn=cmd_separate_config)
+
+    aa_top = sub.add_parser(
+        "assistant-app",
+        help="bundle GoldenGatePatcher.app into the Golden Gate "
+             "Data volume's /Applications")
+    aa_sub = aa_top.add_subparsers(dest="assistant_command",
+                                   required=True)
+    for name in ("plan", "apply"):
+        ap_ = aa_sub.add_parser(name)
+        ap_.add_argument("--data-volume-dir", required=True,
+                         help="mounted Golden Gate Data volume root")
+        ap_.add_argument("--app", default="",
+                         help="GoldenGatePatcher.app path "
+                              "(default: auto-detect)")
+        ap_.add_argument("--execute", action="store_true")
+        ap_.add_argument("--confirm", action="store_true")
+        ap_.set_defaults(fn=cmd_assistant_app)
 
     c = sub.add_parser("check-upstream",
                        help="compare hao-patcher / hao-runtime HEADs "

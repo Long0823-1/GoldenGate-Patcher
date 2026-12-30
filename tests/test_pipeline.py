@@ -46,14 +46,17 @@ class StagePlanTest(unittest.TestCase):
         self.assertEqual(
             [s.name for s in stages],
             ["preflight", "fetch-inputs", "made-on-mac", "payload",
-             "kc-link", "stage-kit", "esp-backup", "refind",
-             "build-assemble", "assemble"])
+             "kc-link", "stage-kit", "esp-backup", "gg-config",
+             "refind", "build-assemble", "assemble", "picker",
+             "assistant-app"])
         self.assertEqual([s.name for s in stages if s.privileged],
-                         ["kc-link", "refind", "assemble"])
+                         ["kc-link", "gg-config", "refind", "assemble",
+                          "picker", "assistant-app"])
 
     def test_assemble_names_target_and_never_erases(self):
         stages = pipeline.stage_plan(opts(), Path("/tmp/gg-test"))
-        assemble = stages[-1].commands[0]
+        assemble = next(s for s in stages
+                        if s.name == "assemble").commands[0]
         self.assertIn("-container", assemble)
         self.assertIn("disk1", assemble)
         self.assertIn("-confirm-container", assemble)

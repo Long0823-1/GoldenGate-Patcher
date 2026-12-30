@@ -47,9 +47,9 @@ Golden Gate と Tahoe で config.plist を分けることはできる。2方式�
 
 | | 分離 (推奨) | マージ |
 |---|---|---|
-| Tahoe 側 | 既存 `EFI/OC` 一式を `EFI/OC-Tahoe` へリネーム (中身そのまま)。config は原則無変更。chainload エントリは足さない (既存があれば除去)。`LauncherOption` のみ `Disabled` にする (Tahoe の OpenCore が rEFInd 入口を上書きしないため) | 既存 `EFI/OC` の config へ Golden Gate 用 kext/プロパティを統合 (リネームなし) |
+| Tahoe 側 | 既存 `EFI/OC` 一式を `EFI/OC-Tahoe` へリネーム (中身そのまま)。config はピッカー絞り込み標準のみ変更 (下記)。chainload エントリは足さない (既存があれば除去)。`LauncherOption` は `Disabled` (Tahoe の OpenCore が rEFInd 入口を上書きしないため) | 既存 `EFI/OC` の config へ Golden Gate 用 kext/プロパティを統合 (リネームなし) |
 | 起動入口 | **rEFInd 0.14.2 シム**。ファームウェアのブートエントリが `\EFI\OC\OpenCore.efi` を直接指すため、そのパス自体を rEFInd にする: `EFI/OC/OpenCore.efi` = rEFInd + `EFI/OC/refind.conf`。`EFI/BOOT/BOOTx64.efi` = rEFInd + `EFI/BOOT/refind.conf` (元の `BOOTx64.efi` は `EFI/BOOT/BOOTx64-OpenCore.efi` へ退避、戻せる)。`EFI/refind/refind_x64.efi` + `refind.conf` にも同じメニュー (timeout 5、既定 `macOS Tahoe`、`scanfor manual`、表示名 `macOS Tahoe` → `/EFI/OC-Tahoe/OpenCore.efi` / `Golden Gate` → `/EFI/OC-GoldenGate/OpenCore.efi`) | OpenCore ピッカー (1つの config で両 OS) |
-| Golden Gate 側 | `EFI/OC-GoldenGate/` に別 OpenCore 一式 + 専用 config.plist (Tahoe config の複製から生成) | Tahoe と同じ config |
+| Golden Gate 側 | `EFI/OC-GoldenGate/` に別 OpenCore 一式 + 専用 config.plist (Tahoe 構成を基礎に GG 差分のみ上書き、下記) | Tahoe と同じ config |
 | kext の切り分け | 不要 (専用 config は Golden Gate でしか起動しない) | `MinKernel=27.0.0` ゲートで Tahoe (Darwin 25) に読ませない |
 | Tahoe 起動への影響 | ほぼ無し。GG 側を壊しても Tahoe はそのまま起動する | GG 用変更が Tahoe の起動経路にも乗る |
 | 管理 | config が2つ。ハードウェア変更時は両方へ反映が要る | config は1つ |
@@ -94,4 +94,96 @@ ESP バックアップ直後の `refind` 段階 (管理者) で行う。既定�
 `ggpatcher refind restore --efi-dir /Volumes/EFI/EFI --execute --confirm`
 (`EFI/OC` シムを除去し、`EFI/OC-Tahoe` を `EFI/OC` へ戻し、
 退避した `BOOTx64-OpenCore.efi` を `BOOTx64.efi` へ戻す。
-`LauncherOption` は `Disabled` のまま)。
+`LauncherOption` とピッカー絞り込み設定はそのまま残る)。
+
+
+## 標準動作 (2026-12-30 ユーザ指示)
+
+分離方式の標準動作。GUI の既定値であり、コア (`esp.py` /
+`import_tahoe.py` / `assistant_app.py`) が実装する。パイプラインでは
+`gg-config` (組立前) → `picker` (組立後) → `assistant-app` (組立後)
+段階で適用する。
+
+### ピッカー絞り込み
+
+各 OpenCore のピッカーには対応 OS だけを表示する。
+
+- 両 config: `HideAuxiliary=true` (Recovery/tools/システム項目は
+  スペースキーの補助表示へ)、`InstanceIdentifier` を Tahoe 側
+  `Tahoe` (既存値があれば保持) / GG 側 `GoldenGate`、
+  `ScanPolicy` は APFS のみ走査 (Tahoe config が許可していた
+  デバイスタイプ、例: USB は保持。ESP/HFS/NTFS は走査しないので
+  Windows や他 EFI は出ない)、`LauncherOption=Disabled`。
+- GG 側: Tahoe から継承したカスタム `Entries`/`BlessOverride`/
+  `Tools` は空にする。Tahoe 側: 残ったカスタム Entries は保持した
+  まま補助扱いにする。
+- 他方 OS 本体とその Recovery は、組立後の `picker` 段階で各
+  システムの Preboot/Recovery ボリュームへ置く
+  `.contentVisibility` (OpenCore 0.9.4+ のインスタンス指定
+  `<InstanceIdentifier>:Disabled`) で隠す。Tahoe 側ボリュームには
+  `GoldenGate:Disabled`、GG 側には `Tahoe:Disabled`。対象
+  インスタンスでは**スペースキーの補助表示でも出ない**。自 OS の
+  Recovery は自ピッカーの補助表示で使える。
+- 手動再適用: `ggpatcher picker plan|apply --efi-dir ...`
+  (Preboot/Recovery のマウント先を `--tahoe-preboot` 等で渡すと
+  ボリューム側も適用)。
+
+### 初回 verbose boot (-v)
+
+初回インストール時は GG 側 config の `boot-args` に `-v` を付ける
+(既定 ON、GUI トグル `verbose_boot`)。理由: 初回起動で止まる/
+panic する場合、どこで止まったか画面で分かるため。起動確認後は
+GUI でトグルを OFF にして「ピッカー/verboseを適用」すれば外れる。
+`-v` 以外の boot-args (AMFI 緩和等) は Tahoe config / 実測 NVRAM
+値から保持し、NVRAM `Delete` リストで GG 起動のたびに適用する。
+NVRAM は両 OS 共有のため、GG 起動直後の Tahoe が一度 verbose に
+なる場合がある (Tahoe config が boot-args を書き戻せば解消)。
+
+### GG 側 OC 生成と ESP 容量の自動確保
+
+GG 側 OC は Tahoe 側 OC 構成 (Kext/ACPI/Drivers/設定/SMBIOS) を
+基礎に、GG 必須差分だけ上書きする: HaoExec 追加、
+`Kernel.Emulate.DummyPowerManagement` 有効、AICPM ペア無効、
+GPU プロパティは Tahoe に無い場合のみ補完、ピッカー絞り込み、
+verbose。既存の Tahoe 構成取り込み (`import-tahoe`) と同じ
+優先順位・除外規則を使う (重複実装しない)。
+
+ESP 空きが不足する場合は自動で確保する (GUI 標準動作):
+
+1. **掃除**: OpenCore ログ (`opencore-*.txt`)、macOS のゴミ
+   (`.DS_Store` 等)、GG ツリー内の未参照ファイル、古い config
+   バックアップ (最新1件は保持) を**削除前に列挙**し、不足分だけ
+   削除する。Tahoe 起動に必要なもの (Tahoe ツリーの
+   kext/driver/ACPI/Resources、rEFInd シム、退避した
+   `BOOTx64-OpenCore.efi`) は候補にしない。空きが十分なら何も
+   消さない。手動確認は `ggpatcher esp-cleanup plan|apply`。
+2. **優先順位で絞り込み**: それでも入らない分は
+   **必須 (HaoExec/VirtualSMC/Lilu/OpenRuntime) > GPU/入力 >
+   音声 > Wi-Fi/Bluetooth > その他** の順に残し、除外したものは
+   名前・サイズ付きで表示して GG config のエントリを無効化する
+   (OpenCanopy 除外時は Builtin ピッカーへ)。必須構成自体が
+   入らない場合のみ停止する。
+
+### ボリューム名
+
+GG 側は「Golden Gate」系で統一し、Tahoe 側と区別する:
+プレースホルダ/System 名 `Golden Gate`、Data 名
+`Golden Gate - Data` (組立後の `picker` 段階でリネーム)、
+rEFInd エントリ名 `Golden Gate` (Tahoe は `macOS Tahoe`)。
+Preboot/Recovery/VM は役割名のまま (bless/組立の前提)。
+sealed な System ボリュームはリネームせず、その場合は Data 名と
+エントリ名で区別する (各ピッカーには自 OS しか出ないため
+取り違えは起きない)。`partition_name` は `Golden Gate` を含む
+ことが必須 (options 検証)。
+
+### アシスタント App 同梱
+
+初回組立時に `GoldenGatePatcher.app` を GG 側 Data ボリュームの
+`/Applications` へ配置する (既定 ON、GUI トグル
+`bundle_assistant_app`)。配置元は実行中のアプリ自身
+(GUI 経由時) または `--assistant-app` 指定 / `dist/` ビルド。
+同版が既にあればそのまま、別版は置換する。見つからなければ
+組立自体は失敗させずスキップを記録する。**起動方法**: Golden
+Gate 起動後、Launchpad または Finder の「アプリケーション」から
+GoldenGatePatcher を開く。GG 内から Tahoe 構成取り込み、Wi-Fi
+選択、ESP 調整、ピッカー/verbose 切替がそのままできる。

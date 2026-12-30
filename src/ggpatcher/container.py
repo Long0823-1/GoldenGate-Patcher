@@ -134,3 +134,106 @@ def validate_container(apfs_list: dict, target: str,
             + "); refusing to overwrite an install that is already there")
 
     return result
+
+
+# --- volume naming standard ---------------------------------------------
+# Golden Gate side is always recognisable as "Golden Gate": the
+# placeholder/System name is the partition name, Data is
+# "<name> - Data" (macOS volume-group convention), and the rEFInd
+# entry is "Golden Gate". Preboot/Recovery/VM keep their role names
+# (bless/assembly expect them); they are distinguished by container,
+# and each picker only shows its own system anyway. A sealed System
+# volume is never renamed -- Data name + entry name carry the
+# distinction then.
+
+def gg_volume_names(partition_name: str = "Golden Gate") -> dict:
+    base = partition_name or "Golden Gate"
+    return {"System": base, "Data": f"{base} - Data",
+            "Preboot": "Preboot", "Recovery": "Recovery", "VM": "VM"}
+
+
+@dataclass
+class VolumeGroup:
+    container: str
+    volumes: dict = field(default_factory=dict)   # role -> volume dict
+
+    def name(self, role: str) -> str:
+        return str(self.volumes.get(role, {}).get("Name", "") or "")
+
+    def device(self, role: str) -> str:
+        return str(self.volumes.get(role, {})
+                   .get("DeviceIdentifier", "") or "")
+
+
+def _volume_group(container: dict) -> VolumeGroup:
+    group = VolumeGroup(container=container.get("ContainerReference", ""))
+    for volume in container.get("Volumes", []) or []:
+        for role in volume.get("Roles", []) or []:
+            group.volumes[role] = volume
+    return group
+
+
+def find_volume_groups(apfs_list: dict, running_container: str,
+                       partition_name: str = "Golden Gate",
+                       ) -> tuple[VolumeGroup | None, VolumeGroup | None,
+                                  list[str]]:
+    """(Tahoe group, Golden Gate group, problems) from apfs list.
+
+    Tahoe is the running container. Golden Gate is the one other
+    container holding a System/Data/Preboot/Recovery group, preferring
+    a name match ("Golden Gate" System/Data) when several exist.
+    Ambiguity is a problem, never a guess.
+    """
+    problems = []
+    tahoe = gg = None
+    candidates = []
+    for container in _containers(apfs_list):
+        group = _volume_group(container)
+        if group.container == running_container:
+            tahoe = group
+        elif {"System", "Data", "Preboot", "Recovery"} \
+                <= set(group.volumes):
+            candidates.append(group)
+    if tahoe is None:
+        problems.append("起動中Tahoeコンテナが一覧にありません")
+    named = [g for g in candidates
+             if "Golden Gate" in g.name("System")
+             or "Golden Gate" in g.name("Data")
+             or g.name("System") == partition_name]
+    pool = named or candidates
+    if len(pool) == 1:
+        gg = pool[0]
+    elif not pool:
+        problems.append("Golden Gateのボリュームグループ"
+                        "(System/Data/Preboot/Recovery)が見つかりません")
+    else:
+        problems.append(
+            "Golden Gate候補コンテナが複数あります ("
+            + ", ".join(g.container for g in pool)
+            + ")。推測しないため停止します")
+    return tahoe, gg, problems
+
+
+def volume_name_report(group: VolumeGroup,
+                       partition_name: str = "Golden Gate",
+                       ) -> tuple[list[str], str]:
+    """(notes, Data device needing rename or "") for the GG group."""
+    want = gg_volume_names(partition_name)
+    notes = []
+    system = group.name("System")
+    if system == want["System"]:
+        notes.append(f"Systemボリューム名: {system}")
+    else:
+        notes.append(
+            f"Systemボリューム名: {system or '(不明)'} "
+            f"(標準は {want['System']!r}。sealed Systemはリネーム"
+            "せず、Data名とrEFIndエントリ名で区別します)")
+    data = group.name("Data")
+    rename_device = ""
+    if data == want["Data"]:
+        notes.append(f"Dataボリューム名: {data}")
+    else:
+        notes.append(f"Dataボリューム名: {data or '(不明)'} "
+                     f"-> {want['Data']!r} へリネームします")
+        rename_device = group.device("Data")
+    return notes, rename_device

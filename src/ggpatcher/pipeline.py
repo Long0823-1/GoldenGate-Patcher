@@ -9,6 +9,10 @@ Stages (in order):
   kc-link        Boot KC link with donor kmutil        [privileged]
   stage-kit      stage the installer kit + declarations
   esp-backup     back up the existing ESP before any write to it
+  gg-config      Golden Gate OpenCore from Tahoe's configuration
+                 (separate mode; ESP space ensured automatically:
+                 cleanup, then priority trimming; picker narrowed
+                 to Golden Gate, first boot verbose) [privileged]
   refind         install the rEFInd boot entry (separate mode;
                  fetched from official SourceForge, SHA256-verified;
                  Tahoe's EFI/OC renamed to EFI/OC-Tahoe and EFI/OC
@@ -19,6 +23,14 @@ Stages (in order):
                  and record its provenance (commit + sha256); a stale
                  binary left in the work dir is never used
   assemble       hao-assemble into the target container [privileged]
+  picker         picker narrowing + volume naming after assembly
+                 (separate mode; .contentVisibility in both
+                 systems' Preboot/Recovery so each picker shows
+                 only its own system, Data volume renamed to
+                 "Golden Gate - Data") [privileged]
+  assistant-app  bundle GoldenGatePatcher.app into the Golden Gate
+                 Data volume's /Applications so patch work can be
+                 done from inside Golden Gate [privileged]
 
 Privilege model ("ask once at the start"): the GUI/CLI starts the
 pipeline with --elevate. If privileged stages are still pending and we
@@ -164,6 +176,23 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
         # assembly; its default is Tahoe, so a later failure still
         # boots Tahoe. Merge mode has one OpenCore picker and skips
         # it (marker name differs so a mode switch re-runs it).
+        # Golden Gate OpenCore first: Tahoe's configuration plus
+        # only the GG diffs, ESP space ensured automatically
+        # (cleanup, then priority trimming), picker narrowed to
+        # Golden Gate, first boot verbose. An existing GG tree is
+        # kept; only the standard settings are re-applied.
+        Stage("gg-config", "GG側OpenCore生成 (Tahoe構成基礎)",
+              privileged=True,
+              marker=("gg-config/gg-config.json"
+                      if opts.config_mode == "separate"
+                      else "gg-config/gg-config-skipped-merge.json"),
+              commands=[[sys.executable, "-m", "ggpatcher",
+                         "pipeline", "gg-config",
+                         "--work", w, "--esp-device", esp,
+                         "--config-mode", opts.config_mode,
+                         "--gpu-family", opts.gpu_family,
+                         "--verbose-boot" if opts.verbose_boot
+                         else "--no-verbose-boot"]]),
         Stage("refind", "rEFInd入口配置 (SHA256検証)", privileged=True,
               marker=("refind/refind-installed.json"
                       if opts.config_mode == "separate"
@@ -184,6 +213,35 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
                          "-container", container,
                          "-confirm-container", container,
                          "-esp", esp, kit, f"{w}/work/local"]]),
+        # After assembly, before first Golden Gate boot: hide each
+        # system from the other OpenCore's picker
+        # (.contentVisibility, spacebar included), re-apply the
+        # config standard hao posts may have overwritten, and
+        # standardise the Golden Gate Data volume name.
+        Stage("picker", "ピッカー絞り込み・ボリューム名",
+              privileged=True,
+              marker=("picker/picker-applied.json"
+                      if opts.config_mode == "separate"
+                      else "picker/picker-skipped-merge.json"),
+              commands=[[sys.executable, "-m", "ggpatcher",
+                         "pipeline", "picker",
+                         "--work", w, "--esp-device", esp,
+                         "--config-mode", opts.config_mode,
+                         "--partition-name", opts.partition_name,
+                         "--verbose-boot" if opts.verbose_boot
+                         else "--no-verbose-boot"]]),
+        Stage("assistant-app", "アシスタントApp同梱 (/Applications)",
+              privileged=True,
+              marker=("assistant-app/assistant.json"
+                      if opts.bundle_assistant_app
+                      else "assistant-app/assistant-skipped-off.json"),
+              commands=[[sys.executable, "-m", "ggpatcher",
+                         "pipeline", "assistant-app",
+                         "--work", w,
+                         "--partition-name", opts.partition_name,
+                         "--assistant-app", opts.assistant_app]
+                        + ([] if opts.bundle_assistant_app
+                           else ["--no-bundle"])]),
     ]
 
 
@@ -671,7 +729,10 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
             if opts.config_mode == "separate":
                 print("再起動して、rEFIndメニューで「Golden Gate」を"
                       "選択してください (既定は「macOS Tahoe」、"
-                      "5秒で自動起動)。Tahoeはそのまま残っています。",
+                      "5秒で自動起動)。各ピッカーには対応OSだけが"
+                      "表示されます。初回はverbose (-v) で起動します"
+                      "(起動確認後にGUIで外せます)。"
+                      "Tahoeはそのまま残っています。",
                       flush=True)
             else:
                 print("再起動して、OpenCoreピッカーで「Golden Gate」を"

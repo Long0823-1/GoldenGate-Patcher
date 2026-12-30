@@ -19,6 +19,10 @@ kext/ブートファイル + OCLP + hao-runtime による ARM 専用プログラ
 | 前提 OS | **Tahoe (macOS 26) がインストール済み**の Intel PC (Hackintosh) |
 | インストール先 | Tahoe とは**別パーティション** (専用 APFS コンテナ)。Tahoe は消さない |
 | 起動 | 既存 ESP の rEFInd 入口から Tahoe (既定) / Golden Gate を選択起動 (分離方式。Tahoe は `EFI/OC-Tahoe` へリネームし、ファームウェアが指す `EFI/OC/OpenCore.efi` 自体が rEFInd シム)。OpenCore 同士の chainload は実機で不可 (`Nested ReRun` / `Already started`) |
+| ピッカー | 各 OpenCore には対応 OS だけ表示 (他方 OS・Recovery 等はスペースキーでも出ない)。初回 GG 起動は verbose (`-v`、起動確認後に GUI で外せる) |
+| GG 側 OC | Tahoe 構成 (Kext/ACPI/Drivers/設定) 基礎 + GG 差分のみ。ESP 空きは自動確保 (ログ/旧バックアップ掃除→優先順位 必須>GPU/入力>音声>Wi-Fi/Bluetooth>その他、削除・除外は事前表示) |
+| ボリューム名 | GG 側は `Golden Gate` / `Golden Gate - Data` で Tahoe と区別 |
+| アシスタント App | 初回組立時に GoldenGatePatcher.app を GG 側 Data の `/Applications` へ同梱。GG 起動後は Launchpad /「アプリケーション」から起動してパッチ作業可 |
 | USB 経由 | USB メモリにインストーラ (ESP + Tahoe Recovery + kit) を作り、そこからもインストール可能 |
 | GPU | 実 GPU 対応パックで対応 (下表)。仮想 GPU (reims-vgpu) は使わない |
 | macOS 本体 | 同梱しない。入力は Apple CDN 等から取得し SHA256 検証する |
@@ -44,15 +48,18 @@ kext/ブートファイル + OCLP + hao-runtime による ARM 専用プログラ
 - GUI アプリ (SwiftUI) がビルドでき、`.app` バンドルとして配布・起動
   できます (コア同梱、CI で artifact 化)。前提チェック、パーティション
   計画表示、インストールオプション (モード/サイズ/GPU/config方式
-  分離・マージ/kit/ESP/対象)、USB インストーラー作成 (対象デバイス
-  明示+確認ダイアログ必須)、上流チェックが GUI から動きます。
+  分離・マージ/kit/ESP/対象/verbose/アシスタントApp同梱)、USB
+  インストーラー作成 (対象デバイス明示+確認ダイアログ必須)、
+  ピッカー/verbose適用、ESP空き自動確保、GG側OC生成、上流チェックが
+  GUI から動きます。
 - GUI の「インストール」は全工程パイプラインを実行します: 前提
   チェック → 入力取得 (SHA256検証) → made-on-mac生成 → payload生成
   → Boot KCリンク → kit staging → ESPバックアップ → rEFInd入口配置
   (分離方式。公式 SourceForge から取得し SHA256 検証。Tahoe の
   `EFI/OC` は `EFI/OC-Tahoe` へリネームし `EFI/OC` が rEFInd シム、
   元の `BOOTx64.efi` は `BOOTx64-OpenCore.efi` へ退避) → 対象コンテナへ
-  組立。**管理者パスワードは開始時に1回だけ** macOS のシステム
+  組立 → ピッカー絞り込み/ボリューム名 → アシスタントApp同梱
+  (GG側Dataの `/Applications`)。**管理者パスワードは開始時に1回だけ** macOS のシステム
   ダイアログで求められます (パスワードはアプリが受け取らず保存も
   しません)。特権段階 (KCリンク・組立) はその認可で実行し、通常
   段階は元ユーザで実行されます。進捗バーと段階ログが表示され、
@@ -131,7 +138,8 @@ open dist/GoldenGatePatcher.app
    いる Kext / ACPI をチェックリストから選んで OC-GoldenGate へ
    コピーできる。Wi-Fi kext は Tahoe 構成から推測した候補
    (ForbiddenItlwm / AirportItlwm / itlwm / なし等) から選べる。
-   適用前に ESP 全体をバックアップし、ESP 空き不足・衝突
+   適用前に ESP 全体をバックアップし、ESP 空き不足時は自動掃除→
+   優先順位で絞り込む (削除・除外は計画に表示)。衝突
    (GG必須kext、AICPM、MaxKernel<27) は書き込み前に停止する。
    Tahoe 側 OC-Tahoe/ (未移行時は OC/) は変更しない。
 
@@ -159,6 +167,14 @@ python3 -m ggpatcher import-tahoe plan --efi-dir /Volumes/EFI/EFI \
 python3 -m ggpatcher import-tahoe apply --efi-dir /Volumes/EFI/EFI \
     --backup ~/gg-build/backup/esp-before-import.tar \
     --execute --confirm                              # GG起動後に適用
+python3 -m ggpatcher picker plan --efi-dir /Volumes/EFI/EFI
+python3 -m ggpatcher picker apply --efi-dir /Volumes/EFI/EFI \
+    --no-verbose-boot --backup ~/gg-build/backup/esp.tar \
+    --execute --confirm                              # 起動確認後に-vを外す
+python3 -m ggpatcher esp-cleanup plan --efi-dir /Volumes/EFI/EFI
+python3 -m ggpatcher separate-config plan --efi-dir /Volumes/EFI/EFI
+python3 -m ggpatcher assistant-app plan \
+    --data-volume-dir /Volumes/Data                   # GG側/Applicationsへ同梱
 scripts/make-usb.sh --kit /path/to/kit --esp /path/to/EFI \
     --basesystem /path/to/BaseSystem.dmg             # dry-run
 ```
