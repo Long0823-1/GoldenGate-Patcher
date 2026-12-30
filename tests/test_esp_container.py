@@ -49,10 +49,41 @@ class EspMergeTest(unittest.TestCase):
     def test_aicpm_disabled_and_dummy_pm_on(self):
         merged, report = esp.merge_config(tahoe_config(), "intel-kbl")
         self.assertEqual(len(report.disabled_kexts), 2)
-        self.assertTrue(merged["Kernel"]["Quirks"]["DummyPowerManagement"])
+        # OpenCore reads it from Kernel.Emulate; the Quirks entry
+        # Tahoe's fixture carries is inert and must be removed.
+        self.assertTrue(merged["Kernel"]["Emulate"]["DummyPowerManagement"])
+        self.assertNotIn("DummyPowerManagement", merged["Kernel"]["Quirks"])
         for entry in merged["Kernel"]["Add"]:
             if "AppleIntelCPUPowerManagement" in entry["BundlePath"]:
                 self.assertFalse(entry["Enabled"])
+
+    def test_dummy_pm_migrates_from_quirks_keeping_emulate(self):
+        # The real OC-GoldenGate config (2026-12-30) carried the
+        # inert Kernel.Quirks entry earlier versions wrote; merging
+        # again must move it to Kernel.Emulate, keep Cpuid1Data/Mask,
+        # and report the change so the file is rewritten.
+        config = tahoe_config()
+        config["Kernel"]["Quirks"]["DummyPowerManagement"] = True
+        config["Kernel"]["Emulate"] = {
+            "Cpuid1Data": bytes(16), "Cpuid1Mask": bytes(16)}
+        merged, report = esp.merge_config(config, "intel-kbl")
+        self.assertTrue(report.dummy_power_management)
+        self.assertTrue(merged["Kernel"]["Emulate"]["DummyPowerManagement"])
+        self.assertEqual(merged["Kernel"]["Emulate"]["Cpuid1Data"],
+                         bytes(16))
+        self.assertNotIn("DummyPowerManagement", merged["Kernel"]["Quirks"])
+        again, report2 = esp.merge_config(merged, "intel-kbl")
+        self.assertFalse(report2.dummy_power_management)
+        self.assertEqual(again, merged)
+
+    def test_dummy_pm_already_in_emulate_no_change(self):
+        config = tahoe_config()
+        del config["Kernel"]["Quirks"]["DummyPowerManagement"]
+        config["Kernel"]["Emulate"] = {"DummyPowerManagement": True}
+        merged, report = esp.merge_config(config, "generic-software",
+                                          kexts=())
+        self.assertFalse(report.dummy_power_management)
+        self.assertTrue(merged["Kernel"]["Emulate"]["DummyPowerManagement"])
 
     def test_idempotent(self):
         merged, _ = esp.merge_config(tahoe_config(), "intel-kbl", 0x5917)
@@ -102,7 +133,9 @@ class EspMergeTest(unittest.TestCase):
             self.assertTrue(report.changed)
             merged = plistlib.loads(config_path.read_bytes())
             self.assertTrue(
-                merged["Kernel"]["Quirks"]["DummyPowerManagement"])
+                merged["Kernel"]["Emulate"]["DummyPowerManagement"])
+            self.assertNotIn("DummyPowerManagement",
+                             merged["Kernel"]["Quirks"])
             self.assertEqual(
                 len(list((efi / "OC").glob("config.plist.bak-*"))), 1)
 
@@ -250,7 +283,8 @@ class SeparateConfigTest(unittest.TestCase):
             if entry["BundlePath"] in esp.GG_KEXTS:
                 self.assertEqual(entry["MinKernel"], "")   # no gate needed
         self.assertEqual(gg["PlatformInfo"], config["PlatformInfo"])
-        self.assertTrue(gg["Kernel"]["Quirks"]["DummyPowerManagement"])
+        self.assertTrue(gg["Kernel"]["Emulate"]["DummyPowerManagement"])
+        self.assertNotIn("DummyPowerManagement", gg["Kernel"]["Quirks"])
         self.assertEqual(len(report.disabled_kexts), 2)    # AICPM off
 
     def test_chainload_entry_idempotent(self):

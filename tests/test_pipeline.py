@@ -758,10 +758,14 @@ class GoldenGateOCGateTest(unittest.TestCase):
         return pipeline.assemble_gate(
             opts(), self.work, esp_borrower=self._borrower(mount))
 
-    def _make_gg(self):
+    def _make_gg(self, kernel=None):
+        import plistlib
         gg = self.efi / "OC-GoldenGate"
-        gg.mkdir()
-        (gg / "config.plist").write_bytes(b"golden")
+        gg.mkdir(exist_ok=True)
+        if kernel is None:
+            kernel = {"Emulate": {"DummyPowerManagement": True}}
+        (gg / "config.plist").write_bytes(
+            plistlib.dumps({"Kernel": kernel}))
         return gg
 
     def test_distinct_real_oc_goldengate_passes(self):
@@ -791,6 +795,31 @@ class GoldenGateOCGateTest(unittest.TestCase):
     def test_unmountable_esp_refused(self):
         self._make_gg()
         self.assertIn("マウントできず", self._gate(mount=""))
+
+    def test_dummy_pm_only_under_quirks_refused(self):
+        # Seventh failure shape (2026-12-30): DummyPowerManagement
+        # under Kernel.Quirks is inert; OpenCore reads Kernel.Emulate.
+        # The gate refuses before assembly, not in post hao-opencore.
+        self._make_gg({"Quirks": {"DummyPowerManagement": True}})
+        gate = self._gate()
+        self.assertIn("Kernel.Emulate.DummyPowerManagement", gate)
+        self.assertIn("誤配置", gate)
+
+    def test_dummy_pm_missing_refused(self):
+        self._make_gg({})
+        self.assertIn("Kernel.Emulate.DummyPowerManagement", self._gate())
+
+    def test_dummy_pm_quirks_entry_beside_emulate_refused(self):
+        self._make_gg({"Emulate": {"DummyPowerManagement": True},
+                       "Quirks": {"DummyPowerManagement": True}})
+        gate = self._gate()
+        self.assertIn("誤配置", gate)
+        self.assertNotIn("有効でありません", gate)
+
+    def test_unparseable_gg_config_refused(self):
+        gg = self._make_gg()
+        (gg / "config.plist").write_bytes(b"golden")
+        self.assertIn("plistとして読めません", self._gate())
 
     def test_problems_helper_directly(self):
         from ggpatcher import esp

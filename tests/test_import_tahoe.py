@@ -114,6 +114,23 @@ class ImportTahoeTest(unittest.TestCase):
             esp_free_bytes=1024 * 1024)
         self.assertTrue(any("入手" in c for c in missing.conflicts))
 
+    def test_apply_migrates_dummy_pm_to_emulate(self):
+        # Existing GG config with the inert Kernel.Quirks entry
+        # (2026-12-30 real config): re-running the import repairs it.
+        gg_path = self.efi / "OC-GoldenGate" / "config.plist"
+        gg = plistlib.loads(gg_path.read_bytes())
+        gg["Kernel"]["Quirks"] = {"DummyPowerManagement": True}
+        gg_path.write_bytes(plistlib.dumps(gg))
+        kexts, acpi = import_tahoe.default_selection(self.inv)
+        plan = import_tahoe.plan_import(
+            self.inv, kexts, acpi, "ForbiddenItlwm.kext",
+            esp_free_bytes=1024 * 1024)
+        import_tahoe.apply_import(self.efi, plan, self.inv,
+                                  Path(self.tmp.name) / "b.tar")
+        gg = plistlib.loads(gg_path.read_bytes())
+        self.assertTrue(gg["Kernel"]["Emulate"]["DummyPowerManagement"])
+        self.assertNotIn("DummyPowerManagement", gg["Kernel"]["Quirks"])
+
     def test_apply_copies_backs_up_and_is_idempotent(self):
         kexts, acpi = import_tahoe.default_selection(self.inv)
         plan = import_tahoe.plan_import(

@@ -8,8 +8,12 @@ Instead it merges, preserving every existing entry:
 - Golden Gate kexts are added with MinKernel=27.0.0 so Tahoe (Darwin 25)
   never loads them; adding twice is a no-op (idempotent).
 - The AppleIntelCPUPowerManagement pair is disabled and
-  DummyPowerManagement is turned on (the LSM fixups: AICPM stalls the
-  Darwin 27 boot, DummyPowerManagement boots cleanly).
+  DummyPowerManagement is turned on under Kernel.Emulate, where
+  OpenCore reads it (the LSM fixups: AICPM stalls the Darwin 27
+  boot, DummyPowerManagement boots cleanly). An entry under
+  Kernel.Quirks is inert -- OpenCore never reads it there -- so a
+  misplaced one (written by earlier versions of this merge, and
+  found on the real OC-GoldenGate config 2026-12-30) is removed.
 - GPU device properties are set per family, but an existing
   AAPL,ig-platform-id is never overwritten: the value that already
   drives Tahoe's display is the correct one for this machine.
@@ -163,6 +167,33 @@ def _kext_entry(bundle: str, min_kernel: str = MIN_KERNEL) -> dict:
     }
 
 
+def fix_dummy_power_management(kernel: dict) -> bool:
+    """Put DummyPowerManagement where OpenCore reads it.
+
+    OpenCore reads it from Kernel.Emulate, not Kernel.Quirks
+    (hao-patcher 4ab75acd records the reason as
+    kernel-emulate:DummyPowerManagement; the Quirks entry earlier
+    versions of merge_config wrote was inert, found on the real
+    OC-GoldenGate config 2026-12-30). Set it where it takes
+    effect, keeping any Cpuid1Data/Cpuid1Mask already in Emulate,
+    and drop the misplaced Quirks entry so the config does not
+    claim a setting OpenCore ignores. Mutates kernel in place;
+    returns True when anything changed.
+    """
+    changed = False
+    emulate = kernel.setdefault("Emulate", {})
+    if not isinstance(emulate, dict):
+        emulate = kernel["Emulate"] = {}
+    if emulate.get("DummyPowerManagement") is not True:
+        emulate["DummyPowerManagement"] = True
+        changed = True
+    quirks = kernel.get("Quirks")
+    if isinstance(quirks, dict) and "DummyPowerManagement" in quirks:
+        del quirks["DummyPowerManagement"]
+        changed = True
+    return changed
+
+
 def merge_config(config: dict, gpu_family: str = "generic-software",
                  gpu_device_id: int | None = None,
                  kexts: tuple[str, ...] = GG_KEXTS,
@@ -190,9 +221,10 @@ def merge_config(config: dict, gpu_family: str = "generic-software",
             entry["Enabled"] = False
             report.disabled_kexts.append(bundle)
 
-    quirks = kernel.setdefault("Quirks", {})
-    if quirks.get("DummyPowerManagement") is not True:
-        quirks["DummyPowerManagement"] = True
+    # Both modes: separate mode clones through here, merge mode
+    # shares Tahoe's config (whose AICPM pair this merge disables
+    # either way).
+    if fix_dummy_power_management(kernel):
         report.dummy_power_management = True
 
     if gpu_family in IG_PLATFORM_ID:
@@ -268,7 +300,21 @@ def golden_gate_oc_problems(efi_dir: Path) -> list[str]:
     config.plist, distinct from Tahoe's EFI/OC. A missing directory,
     a link/alias of EFI/OC, or a missing config would leave posts
     nowhere safe to write (2026-12-30 sixth failure: posts wrote
-    Tahoe's EFI/OC). Read-only; an empty list means the gate passes.
+    Tahoe's EFI/OC).
+
+    The config itself is checked too, read-only, for the one choice
+    this caller adds on top of Tahoe's configuration that hao's
+    audit keys by placement (hao-patcher 4ab75acd, seventh failure:
+    post hao-opencore stopped on kernel-quirk:DummyPowerManagement):
+    DummyPowerManagement must be on under Kernel.Emulate, where
+    OpenCore reads it (recorded reason
+    kernel-emulate:DummyPowerManagement), with no inert entry left
+    under Kernel.Quirks. Catching a stale or hand-edited config
+    here refuses before assembly instead of after the System copy.
+    The other caller additions need no gate: the Intel iGPU device
+    path and WriteFlash absent/false are recorded reasons in
+    hao-patcher 4ab75acd, and everything imported from Tahoe is
+    inherited by the audit. An empty list means the gate passes.
     """
     import os
     import stat as stat_mod
@@ -300,7 +346,32 @@ def golden_gate_oc_problems(efi_dir: Path) -> list[str]:
     if tahoe_stat is not None and os.path.samestat(gg_stat, tahoe_stat):
         return [f"EFI/{GG_OC_DIR} がTahoe側EFI/OCと同一です。"
                 "Tahoeの設定を書き換えないため組立を停止します。"]
-    return []
+    try:
+        config = plistlib.loads((gg / "config.plist").read_bytes())
+    except Exception:
+        return [f"EFI/{GG_OC_DIR}/config.plist をplistとして読め"
+                "ません。組立を停止します。"]
+    kernel = config.get("Kernel") if isinstance(config, dict) else None
+    kernel = kernel if isinstance(kernel, dict) else {}
+    emulate = kernel.get("Emulate")
+    emulate = emulate if isinstance(emulate, dict) else {}
+    quirks = kernel.get("Quirks")
+    quirks = quirks if isinstance(quirks, dict) else {}
+    problems = []
+    if emulate.get("DummyPowerManagement") is not True:
+        problems.append(
+            f"EFI/{GG_OC_DIR}/config.plist の "
+            "Kernel.Emulate.DummyPowerManagement が有効でありません "
+            "(OpenCoreが読むのはKernel.Emulate配下です。AICPM無効化"
+            "と組で必須のため、OC-GoldenGate構成を作り直してから"
+            "組立してください)。")
+    if "DummyPowerManagement" in quirks:
+        problems.append(
+            f"EFI/{GG_OC_DIR}/config.plist の "
+            "Kernel.Quirks.DummyPowerManagement は誤配置です "
+            "(OpenCoreはそこを読まず無効。Kernel.Emulateへ移し、"
+            "Quirks側を除去してから組立してください)。")
+    return problems
 
 
 @dataclass

@@ -39,7 +39,8 @@ import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .esp import AICPM_BUNDLES, GG_KEXTS, GG_OC_DIR, tree_size
+from .esp import (AICPM_BUNDLES, GG_KEXTS, GG_OC_DIR,
+                  fix_dummy_power_management, tree_size)
 
 GG_DARWIN = (27, 0, 0)
 
@@ -377,6 +378,11 @@ def apply_import(efi_dir: Path, plan: ImportPlan, inv: Inventory,
                   if isinstance(e, dict)}
     gg = _load_config(gg_dir / "config.plist")
     gg = copy.deepcopy(gg)
+    # Migrate a DummyPowerManagement left inert under Kernel.Quirks
+    # by an older merge into Kernel.Emulate, where OpenCore reads
+    # it (2026-12-30 seventh failure); re-running the import is
+    # the GUI path that repairs an existing OC-GoldenGate config.
+    fix_dummy_power_management(gg.setdefault("Kernel", {}))
     add = gg.setdefault("Kernel", {}).setdefault("Add", [])
     by_bundle = {str(e.get("BundlePath", "")): e for e in add
                  if isinstance(e, dict)}
