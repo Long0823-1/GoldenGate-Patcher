@@ -354,6 +354,14 @@ def cmd_pipeline_build_assemble(args) -> int:
     work = Path(args.work)
     clone = work / "hao-patcher"
     pin = upstream.load_pins()["hao-patcher"]["commit"]
+    # The pin may have moved since fetch-inputs ran (2026-12-30:
+    # AirportItlwm reason recorded mid-reinstall); fetch and check
+    # the pin out here so a resumed pipeline builds current hao.
+    subprocess.run(["git", "-C", str(clone), "fetch",
+                    "--filter=blob:none", "origin"],
+                   capture_output=True)
+    subprocess.run(["git", "-C", str(clone), "checkout",
+                    "--detach", pin], capture_output=True)
     head = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"],
                           capture_output=True, text=True)
     if head.returncode != 0 or head.stdout.strip() != pin:
