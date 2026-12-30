@@ -1405,9 +1405,17 @@ def cmd_pipeline_picker(args) -> int:
     if rename_device:
         want = container_mod.gg_volume_names(
             args.partition_name)["Data"]
+        # diskutil rename needs the volume mounted; assembly
+        # leaves it unmounted (2026-12-30 GUI reinstall).
+        mounted_here = subprocess.run(
+            ["diskutil", "mount", rename_device],
+            capture_output=True, text=True).returncode == 0
         proc = subprocess.run(
             ["diskutil", "rename", rename_device, want],
             capture_output=True, text=True)
+        if mounted_here:
+            subprocess.run(["diskutil", "unmount", rename_device],
+                           capture_output=True, text=True)
         if proc.returncode != 0:
             print(f"REFUSED: Dataボリューム {rename_device} を "
                   f"{want!r} へリネームできません "
