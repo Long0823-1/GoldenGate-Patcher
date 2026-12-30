@@ -138,8 +138,7 @@ class RunTest(unittest.TestCase):
         # Markerless stages re-prove every run (preflight,
         # build-assemble provenance); everything else is skipped.
         self.assertEqual(
-            [c[0][2] if c[0][1] == "-m" else c[0][1]
-             for c, _ in self.calls],
+            [cmd[3] for cmd, _ in self.calls],
             ["preflight", "pipeline"])
 
     def test_failed_stage_stops_and_records(self):
