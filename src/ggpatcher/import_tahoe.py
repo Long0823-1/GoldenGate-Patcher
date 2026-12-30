@@ -9,7 +9,9 @@ inferred from the Tahoe setup.
 
 Safety rules, same as everywhere else in this product:
 
-- Tahoe's EFI/OC/ is read-only here. Nothing writes to it.
+- Tahoe's tree (EFI/OC-Tahoe in separate mode once the rEFInd
+  shim layout is applied, EFI/OC before that) is read-only here.
+  Nothing writes to it.
 - Before any copy, the whole ESP tree is backed up (tar, outside the
   ESP -- the ESP itself rarely has room for a second copy).
 - ESP free space is assessed first; if the selection does not fit,
@@ -40,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .esp import (AICPM_BUNDLES, GG_KEXTS, GG_OC_DIR,
-                  fix_dummy_power_management, tree_size)
+                  fix_dummy_power_management, tahoe_oc_dir, tree_size)
 
 GG_DARWIN = (27, 0, 0)
 
@@ -147,11 +149,13 @@ def _load_config(path: Path) -> dict:
 def inventory(efi_dir: Path) -> Inventory:
     """Extract Tahoe kext/ACPI entries and infer Wi-Fi candidates.
 
-    efi_dir contains OC/ (Tahoe) and optionally OC-GoldenGate/.
+    efi_dir contains Tahoe's tree (OC-Tahoe/ after the rEFInd shim
+    layout, OC/ before it) and optionally OC-GoldenGate/.
     Read-only.
     """
     efi_dir = Path(efi_dir)
-    tahoe = _load_config(efi_dir / "OC" / "config.plist")
+    tahoe_dir = tahoe_oc_dir(efi_dir)
+    tahoe = _load_config(tahoe_dir / "config.plist")
     gg_path = efi_dir / GG_OC_DIR / "config.plist"
     gg = _load_config(gg_path) if gg_path.is_file() else {}
     gg_kexts = {str(e.get("BundlePath", ""))
@@ -168,7 +172,7 @@ def inventory(efi_dir: Path) -> Inventory:
             continue
         bundle = str(entry["BundlePath"])
         top = bundle.split("/")[0]
-        src = efi_dir / "OC" / "Kexts" / top
+        src = tahoe_dir / "Kexts" / top
         if top not in seen_top:
             seen_top[top] = tree_size(src) if src.exists() else 0
         inv.kexts.append(KextEntry(
@@ -187,7 +191,7 @@ def inventory(efi_dir: Path) -> Inventory:
         if not isinstance(entry, dict) or not entry.get("Path"):
             continue
         path = str(entry["Path"])
-        src = efi_dir / "OC" / "ACPI" / path
+        src = tahoe_dir / "ACPI" / path
         inv.acpi.append(AcpiEntry(
             path=path,
             enabled=bool(entry.get("Enabled", True)),
@@ -333,7 +337,7 @@ def apply_import(efi_dir: Path, plan: ImportPlan, inv: Inventory,
     """Copy the planned selection into OC-GoldenGate and update its
     config. Backs up the whole ESP tree to backup_path (tar, outside
     the ESP) first. Refuses when the plan does not fit or conflicts
-    remain. Tahoe's OC/ is never written. Idempotent.
+    remain. Tahoe's tree is never written. Idempotent.
     """
     efi_dir = Path(efi_dir)
     if plan.conflicts:
@@ -353,9 +357,10 @@ def apply_import(efi_dir: Path, plan: ImportPlan, inv: Inventory,
     with tarfile.open(backup_path, "w") as tar:
         tar.add(efi_dir, arcname="EFI")
 
+    tahoe_dir = tahoe_oc_dir(efi_dir)
     copied = []
     for top in plan.copy_kexts:
-        src = efi_dir / "OC" / "Kexts" / top
+        src = tahoe_dir / "Kexts" / top
         dst = gg_dir / "Kexts" / top
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists():
@@ -363,13 +368,13 @@ def apply_import(efi_dir: Path, plan: ImportPlan, inv: Inventory,
         shutil.copytree(src, dst)
         copied.append(f"Kexts/{top}")
     for path in plan.copy_acpi:
-        src = efi_dir / "OC" / "ACPI" / path
+        src = tahoe_dir / "ACPI" / path
         dst = gg_dir / "ACPI" / path
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
         copied.append(f"ACPI/{path}")
 
-    tahoe = _load_config(efi_dir / "OC" / "config.plist")
+    tahoe = _load_config(tahoe_dir / "config.plist")
     tahoe_entries = {str(e.get("BundlePath", "")): e
                      for e in tahoe.get("Kernel", {}).get("Add", [])
                      if isinstance(e, dict)}

@@ -434,6 +434,8 @@ def fake_efi_tree(d, gg_loader=True, boot=b"original-bootx64"):
         "Boot": {"LauncherOption": "Full"},
     }
     (efi / "OC" / "config.plist").write_bytes(plistlib.dumps(config))
+    (efi / "OC" / "Drivers").mkdir()
+    (efi / "OC" / "Drivers" / "OpenRuntime.efi").write_bytes(b"driver")
     if gg_loader:
         (efi / "OC-GoldenGate").mkdir()
         (efi / "OC-GoldenGate" / "OpenCore.efi").write_bytes(b"gg-oc")
@@ -466,7 +468,9 @@ class RefindTest(unittest.TestCase):
         self.assertIn('default_selection "macOS Tahoe"\n', conf)
         self.assertIn("scanfor manual\n", conf)
         self.assertIn('menuentry "macOS Tahoe" {\n'
-                      "    loader /EFI/OC/OpenCore.efi\n}", conf)
+                      "    loader /EFI/OC-Tahoe/OpenCore.efi\n}", conf)
+        # The firmware entry path itself is the shim, never a loader.
+        self.assertNotIn("loader /EFI/OC/OpenCore.efi", conf)
         self.assertIn('menuentry "Golden Gate" {\n'
                       "    loader /EFI/OC-GoldenGate/OpenCore.efi\n}",
                       conf)
@@ -481,9 +485,13 @@ class RefindTest(unittest.TestCase):
                        "EFI/BOOT/BOOTx64-OpenCore.efi",
                        "EFI/refind/refind_x64.efi",
                        "EFI/refind/refind.conf",
+                       "EFI/BOOT/refind.conf",
+                       "EFI/OC/OpenCore.efi", "EFI/OC/refind.conf",
+                       "EFI/OC-Tahoe", "renamed",
                        "timeout 5", "scanfor manual",
-                       "/EFI/OC/OpenCore.efi",
-                       "/EFI/OC-GoldenGate/OpenCore.efi"):
+                       "/EFI/OC-Tahoe/OpenCore.efi",
+                       "/EFI/OC-GoldenGate/OpenCore.efi",
+                       "restore", "LauncherOption"):
             self.assertIn(needle, text)
 
     def test_install_refind_retreat_and_idempotent(self):
@@ -492,8 +500,27 @@ class RefindTest(unittest.TestCase):
             report = esp.install_refind(efi, FAKE_REFIND)
             self.assertTrue(report.installed)
             self.assertFalse(report.already_installed)
+            self.assertTrue(report.renamed_tahoe)
             self.assertTrue(report.retreated)
             self.assertTrue(report.tahoe_config_changed)
+            # Tahoe tree renamed intact to OC-Tahoe.
+            self.assertEqual(
+                (efi / "OC-Tahoe" / "OpenCore.efi").read_bytes(),
+                b"tahoe-oc")
+            self.assertEqual(
+                (efi / "OC-Tahoe" / "Drivers"
+                 / "OpenRuntime.efi").read_bytes(), b"driver")
+            # EFI/OC is only the rEFInd shim the firmware entry
+            # (\\EFI\\OC\\OpenCore.efi) starts.
+            self.assertEqual(
+                sorted(c.name for c in (efi / "OC").iterdir()),
+                ["OpenCore.efi", "refind.conf"])
+            self.assertEqual((efi / "OC" / "OpenCore.efi").read_bytes(),
+                             FAKE_REFIND)
+            for conf in (efi / "OC" / "refind.conf",
+                         efi / "BOOT" / "refind.conf",
+                         efi / "refind" / "refind.conf"):
+                self.assertEqual(conf.read_text(), esp.refind_conf())
             self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
                              FAKE_REFIND)
             self.assertEqual(
@@ -502,27 +529,54 @@ class RefindTest(unittest.TestCase):
             self.assertEqual(
                 (efi / "refind" / "refind_x64.efi").read_bytes(),
                 FAKE_REFIND)
-            self.assertEqual(
-                (efi / "refind" / "refind.conf").read_text(),
-                esp.refind_conf())
             tahoe = plistlib.loads(
-                (efi / "OC" / "config.plist").read_bytes())
+                (efi / "OC-Tahoe" / "config.plist").read_bytes())
             self.assertEqual(tahoe["Misc"]["Entries"], [])
             self.assertEqual(tahoe["Misc"]["Boot"]["LauncherOption"],
                              "Disabled")
-            # Re-run: already installed, retreat preserved.
+            # Stale confs (old-layout loaders) are refreshed on a
+            # re-run, which is otherwise already-applied.
+            for conf in (efi / "OC" / "refind.conf",
+                         efi / "BOOT" / "refind.conf",
+                         efi / "refind" / "refind.conf"):
+                conf.write_text("loader /EFI/OC/OpenCore.efi\n")
             again = esp.install_refind(efi, FAKE_REFIND)
             self.assertTrue(again.already_installed)
+            self.assertFalse(again.renamed_tahoe)
             self.assertFalse(again.retreated)
             self.assertFalse(again.tahoe_config_changed)
             self.assertEqual(
+                (efi / "OC" / "refind.conf").read_text(),
+                esp.refind_conf())
+            self.assertEqual(
                 (efi / "BOOT" / "BOOTx64-OpenCore.efi").read_bytes(),
                 b"original-bootx64")
-            # Restore puts the original back; a second restore
-            # refuses because BOOTx64.efi is no longer rEFInd.
+            # LauncherOption flipped back by hand is re-disabled.
+            tahoe["Misc"]["Boot"]["LauncherOption"] = "Full"
+            (efi / "OC-Tahoe" / "config.plist").write_bytes(
+                plistlib.dumps(tahoe))
+            fixed = esp.install_refind(efi, FAKE_REFIND)
+            self.assertTrue(fixed.already_installed)
+            self.assertTrue(fixed.tahoe_config_changed)
+            # Restore: shim removed, OC-Tahoe back to OC, original
+            # BOOTx64.efi back; retreat and EFI/refind/ left.
             esp.restore_refind_entry(efi)
+            self.assertFalse((efi / "OC-Tahoe").exists())
+            self.assertEqual((efi / "OC" / "OpenCore.efi").read_bytes(),
+                             b"tahoe-oc")
+            self.assertEqual(
+                (efi / "OC" / "Drivers"
+                 / "OpenRuntime.efi").read_bytes(), b"driver")
             self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
                              b"original-bootx64")
+            self.assertTrue(
+                (efi / "BOOT" / "BOOTx64-OpenCore.efi").is_file())
+            self.assertTrue((efi / "refind" / "refind.conf").is_file())
+            restored = plistlib.loads(
+                (efi / "OC" / "config.plist").read_bytes())
+            self.assertEqual(
+                restored["Misc"]["Boot"]["LauncherOption"], "Disabled")
+            # A second restore refuses: entry no longer applied.
             with self.assertRaises(ValueError):
                 esp.restore_refind_entry(efi)
 
@@ -535,12 +589,17 @@ class RefindTest(unittest.TestCase):
             self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
                              b"original-bootx64")
             self.assertFalse((efi / "refind").exists())
+            self.assertFalse((efi / "OC-Tahoe").exists())
+            self.assertEqual((efi / "OC" / "OpenCore.efi").read_bytes(),
+                             b"tahoe-oc")
         with tempfile.TemporaryDirectory() as d, patched_refind_pins():
-            # Menu loader missing: refuse a dangling entry.
+            # Menu loader missing: refuse a dangling entry, and do
+            # not rename Tahoe first.
             efi = fake_efi_tree(d, gg_loader=False)
             with self.assertRaises(FileNotFoundError):
                 esp.install_refind(efi, FAKE_REFIND)
             self.assertFalse((efi / "refind").exists())
+            self.assertFalse((efi / "OC-Tahoe").exists())
         with tempfile.TemporaryDirectory() as d, patched_refind_pins():
             # A differing retreat already present is never overwritten.
             efi = fake_efi_tree(d)
@@ -552,17 +611,26 @@ class RefindTest(unittest.TestCase):
             self.assertEqual(
                 (efi / "BOOT" / "BOOTx64-OpenCore.efi").read_bytes(),
                 b"older")
+            self.assertFalse((efi / "OC-Tahoe").exists())
 
     def test_install_refind_without_existing_bootx64(self):
         with tempfile.TemporaryDirectory() as d, patched_refind_pins():
             efi = fake_efi_tree(d, boot=None)
             report = esp.install_refind(efi, FAKE_REFIND)
             self.assertTrue(report.installed)
+            self.assertTrue(report.renamed_tahoe)
             self.assertFalse(report.retreated)
             self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
                              FAKE_REFIND)
+            self.assertEqual((efi / "OC" / "OpenCore.efi").read_bytes(),
+                             FAKE_REFIND)
+            # No retreat was kept: restore refuses before removing
+            # the shim, leaving the applied layout bootable.
             with self.assertRaises(FileNotFoundError):
                 esp.restore_refind_entry(efi)
+            self.assertTrue((efi / "OC-Tahoe").is_dir())
+            self.assertEqual((efi / "OC" / "OpenCore.efi").read_bytes(),
+                             FAKE_REFIND)
 
     def _zip_bytes(self, member_body):
         import io
@@ -630,6 +698,9 @@ class RefindTest(unittest.TestCase):
             self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
                              b"original-bootx64")   # dry-run
             self.assertFalse((efi / "refind").exists())
+            self.assertFalse((efi / "OC-Tahoe").exists())
+            self.assertEqual((efi / "OC" / "OpenCore.efi").read_bytes(),
+                             b"tahoe-oc")
 
     def test_pipeline_refind_merge_skip_and_backup_gate(self):
         from types import SimpleNamespace
@@ -671,3 +742,209 @@ class RefindTest(unittest.TestCase):
                             if s.name == "refind")
         self.assertEqual(merge_refind.marker,
                          "refind/refind-skipped-merge.json")
+
+    def _snapshot(self, efi):
+        return {str(p.relative_to(efi)): p.read_bytes()
+                for p in sorted(efi.rglob("*")) if p.is_file()}
+
+    def test_install_refind_old_layout_migrates(self):
+        # Old layout: BOOTx64.efi already rEFInd, Tahoe still at
+        # EFI/OC (firmware entry bypassed rEFInd entirely).
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d, boot=FAKE_REFIND)
+            (efi / "BOOT" / "BOOTx64-OpenCore.efi").write_bytes(
+                b"original-bootx64")
+            (efi / "refind").mkdir()
+            (efi / "refind" / "refind.conf").write_text(
+                "loader /EFI/OC/OpenCore.efi\n")
+            report = esp.install_refind(efi, FAKE_REFIND)
+            self.assertFalse(report.already_installed)
+            self.assertTrue(report.renamed_tahoe)
+            self.assertFalse(report.retreated)
+            self.assertEqual(
+                (efi / "OC-Tahoe" / "OpenCore.efi").read_bytes(),
+                b"tahoe-oc")
+            self.assertEqual((efi / "OC" / "OpenCore.efi").read_bytes(),
+                             FAKE_REFIND)
+            self.assertEqual(
+                (efi / "refind" / "refind.conf").read_text(),
+                esp.refind_conf())
+            self.assertEqual(
+                (efi / "BOOT" / "BOOTx64-OpenCore.efi").read_bytes(),
+                b"original-bootx64")
+
+    def test_install_refind_partial_completes(self):
+        # Interrupted install: Tahoe renamed, shim absent or only
+        # partly written. A re-run completes it without renaming.
+        for shim in ("absent", "empty", "partial-binary"):
+            with tempfile.TemporaryDirectory() as d, \
+                    patched_refind_pins():
+                efi = fake_efi_tree(d)
+                (efi / "OC").rename(efi / "OC-Tahoe")
+                if shim != "absent":
+                    (efi / "OC").mkdir()
+                if shim == "partial-binary":
+                    (efi / "OC" / "OpenCore.efi").write_bytes(b"half")
+                report = esp.install_refind(efi, FAKE_REFIND)
+                self.assertFalse(report.already_installed, shim)
+                self.assertFalse(report.renamed_tahoe, shim)
+                self.assertEqual(
+                    (efi / "OC" / "OpenCore.efi").read_bytes(),
+                    FAKE_REFIND, shim)
+                self.assertEqual(
+                    (efi / "OC-Tahoe" / "OpenCore.efi").read_bytes(),
+                    b"tahoe-oc", shim)
+
+    def test_install_refind_unexpected_layouts_refused(self):
+        # Both OC and OC-Tahoe real: refuse, write nothing.
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d)
+            (efi / "OC-Tahoe").mkdir()
+            (efi / "OC-Tahoe" / "OpenCore.efi").write_bytes(b"other-oc")
+            (efi / "OC-Tahoe" / "config.plist").write_bytes(
+                plistlib.dumps(tahoe_config()))
+            before = self._snapshot(efi)
+            with self.assertRaises(ValueError):
+                esp.install_refind(efi, FAKE_REFIND)
+            self.assertEqual(self._snapshot(efi), before)
+        # Shim with no Tahoe tree behind it.
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d)
+            (efi / "OC" / "OpenCore.efi").write_bytes(FAKE_REFIND)
+            (efi / "OC" / "config.plist").unlink()
+            before = self._snapshot(efi)
+            with self.assertRaises(ValueError):
+                esp.install_refind(efi, FAKE_REFIND)
+            self.assertEqual(self._snapshot(efi), before)
+        # OC-Tahoe present but not a real OpenCore, OC real.
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d)
+            (efi / "OC-Tahoe").mkdir()
+            before = self._snapshot(efi)
+            with self.assertRaises(ValueError):
+                esp.install_refind(efi, FAKE_REFIND)
+            self.assertEqual(self._snapshot(efi), before)
+        # Extra file in the shim directory.
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d)
+            esp.install_refind(efi, FAKE_REFIND)
+            (efi / "OC" / "extra.efi").write_bytes(b"x")
+            before = self._snapshot(efi)
+            with self.assertRaises(ValueError):
+                esp.install_refind(efi, FAKE_REFIND)
+            self.assertEqual(self._snapshot(efi), before)
+
+    def test_restore_refind_partial_and_refusals(self):
+        # Interrupted restore: shim already removed, OC-Tahoe not
+        # yet renamed back, BOOT still rEFInd.
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d)
+            esp.install_refind(efi, FAKE_REFIND)
+            for child in (efi / "OC").iterdir():
+                child.unlink()
+            (efi / "OC").rmdir()
+            esp.restore_refind_entry(efi)
+            self.assertEqual((efi / "OC" / "OpenCore.efi").read_bytes(),
+                             b"tahoe-oc")
+            self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
+                             b"original-bootx64")
+        # Both real: restore refuses, writes nothing.
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d)
+            (efi / "OC-Tahoe").mkdir()
+            (efi / "OC-Tahoe" / "OpenCore.efi").write_bytes(b"other-oc")
+            (efi / "OC-Tahoe" / "config.plist").write_bytes(
+                plistlib.dumps(tahoe_config()))
+            (efi / "BOOT" / "BOOTx64-OpenCore.efi").write_bytes(
+                b"original-bootx64")
+            before = self._snapshot(efi)
+            with self.assertRaises(ValueError):
+                esp.restore_refind_entry(efi)
+            self.assertEqual(self._snapshot(efi), before)
+        # BOOT replaced by something else after install: refuse,
+        # shim and OC-Tahoe untouched.
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d)
+            esp.install_refind(efi, FAKE_REFIND)
+            (efi / "BOOT" / "BOOTx64.efi").write_bytes(b"someone-else")
+            before = self._snapshot(efi)
+            with self.assertRaises(ValueError):
+                esp.restore_refind_entry(efi)
+            self.assertEqual(self._snapshot(efi), before)
+
+    def test_install_separate_config_with_refind_shim(self):
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d, gg_loader=False)
+            report = esp.install_separate_config(
+                efi, "intel-kbl", 0x5917, backup=False,
+                refind_efi=FAKE_REFIND)
+            self.assertTrue(report.copied_oc_tree)
+            self.assertTrue(report.refind.renamed_tahoe)
+            self.assertTrue(
+                (efi / "OC-GoldenGate" / "OpenCore.efi").is_file())
+            self.assertEqual(
+                (efi / "OC-Tahoe" / "OpenCore.efi").read_bytes(),
+                b"tahoe-oc")
+            self.assertEqual((efi / "OC" / "OpenCore.efi").read_bytes(),
+                             FAKE_REFIND)
+            # Re-run after the shim: Tahoe found at OC-Tahoe, GG
+            # config regenerated, entry already applied.
+            again = esp.install_separate_config(
+                efi, "intel-kbl", 0x5917, backup=False,
+                refind_efi=FAKE_REFIND)
+            self.assertFalse(again.copied_oc_tree)
+            self.assertTrue(again.refind.already_installed)
+            self.assertFalse(again.refind.renamed_tahoe)
+
+    def test_tahoe_consumers_after_shim(self):
+        # ESP assessment, backup and the assembly gate all resolve
+        # Tahoe at OC-Tahoe once the shim layout is applied.
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d)
+            esp.install_refind(efi, FAKE_REFIND)
+            self.assertEqual(esp.tahoe_oc_dir(efi), efi / "OC-Tahoe")
+            assessment = esp.assess_esp(efi, 64 * 1024 * 1024)
+            self.assertTrue(assessment.separate_fits)
+            backup = esp.backup_esp(efi, stamp="test")
+            self.assertTrue(
+                (backup / "OC-Tahoe" / "config.plist").is_file())
+            gg_config = {"Kernel": {
+                "Emulate": {"DummyPowerManagement": True}}}
+            (efi / "OC-GoldenGate" / "config.plist").write_bytes(
+                plistlib.dumps(gg_config))
+            self.assertEqual(esp.golden_gate_oc_problems(efi), [])
+
+    def test_pipeline_refind_record_fields(self):
+        import contextlib
+        import json as json_mod
+        from types import SimpleNamespace
+        from unittest import mock
+        from ggpatcher import cli
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            work = Path(d) / "work"
+            (work / "backup").mkdir(parents=True)
+            (work / "backup" / "esp-backup.tar").write_bytes(b"x")
+            mount = Path(d) / "esp"
+            efi = fake_efi_tree(mount)
+            # fake_efi_tree roots at <mount>/EFI already.
+            @contextlib.contextmanager
+            def borrow(device):
+                yield str(mount)
+            with mock.patch.object(esp, "fetch_refind",
+                                   return_value=FAKE_REFIND), \
+                    mock.patch.object(esp, "borrow_esp_mount", borrow):
+                rc = cli.cmd_pipeline_refind(SimpleNamespace(
+                    work=str(work), esp_device="disk0s2",
+                    config_mode="separate"))
+            self.assertEqual(rc, 0)
+            record = json_mod.loads(
+                (work / "refind" / "refind-installed.json").read_text())
+            self.assertEqual(record["tahoe_path"], "EFI/OC-Tahoe")
+            self.assertEqual(record["shim_path"],
+                             "EFI/OC/OpenCore.efi")
+            self.assertEqual(record["shim_conf_path"],
+                             "EFI/OC/refind.conf")
+            self.assertEqual(record["boot_conf_path"],
+                             "EFI/BOOT/refind.conf")
+            self.assertTrue(record["renamed_tahoe"])
+            self.assertTrue((efi / "OC-Tahoe").is_dir())

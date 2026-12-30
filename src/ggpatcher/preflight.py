@@ -122,7 +122,8 @@ def run_preflight(esp_device: str = "",
             efi_dir = Path(mount) / "EFI" if mount else None
             assessed = bool(
                 free is not None and efi_dir
-                and (efi_dir / "OC" / "config.plist").is_file())
+                and (esp_mod.tahoe_oc_dir(efi_dir)
+                     / "config.plist").is_file())
             if assessed:
                 assessment = esp_mod.assess_esp(efi_dir, free)
                 ok = config_mode == "merge" or assessment.separate_fits

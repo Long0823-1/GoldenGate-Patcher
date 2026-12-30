@@ -10,7 +10,9 @@ Stages (in order):
   stage-kit      stage the installer kit + declarations
   esp-backup     back up the existing ESP before any write to it
   refind         install the rEFInd boot entry (separate mode;
-                 fetched from official SourceForge, SHA256-verified,
+                 fetched from official SourceForge, SHA256-verified;
+                 Tahoe's EFI/OC renamed to EFI/OC-Tahoe and EFI/OC
+                 becomes the rEFInd shim the firmware entry starts,
                  original BOOTx64.efi kept as BOOTx64-OpenCore.efi)
                  [privileged]
   build-assemble build hao-assemble from the pinned hao-patcher clone
@@ -39,7 +41,8 @@ kit must declare capabilities.partition_target and its recorded
 upstream commits must match upstream-pins.json before assemble runs,
 the ESP is backed up before assembly, and EFI/OC-GoldenGate must
 already exist on the ESP as its own real directory (with
-config.plist), distinct from Tahoe's EFI/OC -- assembly posts write
+config.plist), distinct from Tahoe's EFI/OC-Tahoe (EFI/OC before
+the shim layout) and from the EFI/OC shim -- assembly posts write
 only there, never Tahoe's OpenCore (hao-patcher 31b86234 guard,
 mirrored here so the refusal happens before the privileged stage).
 """
@@ -154,7 +157,10 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
                          "--work", w, "--esp-device", esp]]),
         # rEFInd is the separate-mode entry: OpenCore cannot
         # chainload OpenCore (Nested ReRun / Already started,
-        # 2026-12-30). Installed after the ESP backup and before
+        # 2026-12-30), and the firmware entry points straight at
+        # \EFI\OC\OpenCore.efi, so Tahoe's tree is renamed to
+        # EFI/OC-Tahoe and EFI/OC becomes the rEFInd shim
+        # (2026-12-30). Installed after the ESP backup and before
         # assembly; its default is Tahoe, so a later failure still
         # boots Tahoe. Merge mode has one OpenCore picker and skips
         # it (marker name differs so a mode switch re-runs it).
@@ -700,7 +706,8 @@ def assemble_gate(opts: Options, work: Path, esp_borrower=None) -> str:
         return "ESPバックアップが無いため組立へ進みません。"
     # The write target must be Golden Gate's own OpenCore, never
     # Tahoe's: EFI/OC-GoldenGate must already exist as a real
-    # directory with config.plist, distinct from EFI/OC. Checked
+    # directory with config.plist, distinct from Tahoe's
+    # EFI/OC-Tahoe (EFI/OC pre-shim) and the EFI/OC shim. Checked
     # read-only through a borrowed ESP mount (an already-mounted
     # ESP is left mounted); hao-assemble guards the same again
     # before writing (hao-patcher 31b86234). This applies whatever

@@ -29,7 +29,8 @@
 ## v0.4 実機検証
 
 - [ ] UHD 620 機 (IdeaPad 320 / G83) で別パーティションへ導入、
-      rEFInd 入口での選択起動 (OpenCore chainload は実機不可)、
+      rEFInd シム入口 (`EFI/OC` = rEFInd、Tahoe は `EFI/OC-Tahoe`)
+      での選択起動 (OpenCore chainload は実機不可)、
       Metal 動作を実測
 - [ ] RX 570 (amd-polaris) で同上
 - [ ] USB 経由インストールの完走

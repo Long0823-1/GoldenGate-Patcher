@@ -47,8 +47,8 @@ Golden Gate と Tahoe で config.plist を分けることはできる。2方式�
 
 | | 分離 (推奨) | マージ |
 |---|---|---|
-| Tahoe 側 | 既存 `EFI/OC/config.plist` は原則無変更。chainload エントリは足さない (既存があれば除去)。`LauncherOption` のみ `Disabled` にする (Tahoe の OpenCore が `BOOTx64.efi` を上書きしないため) | 既存 config へ Golden Gate 用 kext/プロパティを統合 |
-| 起動入口 | **rEFInd 0.14.2**。`EFI/BOOT/BOOTx64.efi` = rEFInd、元の `BOOTx64.efi` は `EFI/BOOT/BOOTx64-OpenCore.efi` へ退避 (戻せる)。`EFI/refind/refind_x64.efi` + `refind.conf` (timeout 5、既定 `macOS Tahoe`、`scanfor manual`、表示名 `macOS Tahoe` → `/EFI/OC/OpenCore.efi` / `Golden Gate` → `/EFI/OC-GoldenGate/OpenCore.efi`) | OpenCore ピッカー (1つの config で両 OS) |
+| Tahoe 側 | 既存 `EFI/OC` 一式を `EFI/OC-Tahoe` へリネーム (中身そのまま)。config は原則無変更。chainload エントリは足さない (既存があれば除去)。`LauncherOption` のみ `Disabled` にする (Tahoe の OpenCore が rEFInd 入口を上書きしないため) | 既存 `EFI/OC` の config へ Golden Gate 用 kext/プロパティを統合 (リネームなし) |
+| 起動入口 | **rEFInd 0.14.2 シム**。ファームウェアのブートエントリが `\EFI\OC\OpenCore.efi` を直接指すため、そのパス自体を rEFInd にする: `EFI/OC/OpenCore.efi` = rEFInd + `EFI/OC/refind.conf`。`EFI/BOOT/BOOTx64.efi` = rEFInd + `EFI/BOOT/refind.conf` (元の `BOOTx64.efi` は `EFI/BOOT/BOOTx64-OpenCore.efi` へ退避、戻せる)。`EFI/refind/refind_x64.efi` + `refind.conf` にも同じメニュー (timeout 5、既定 `macOS Tahoe`、`scanfor manual`、表示名 `macOS Tahoe` → `/EFI/OC-Tahoe/OpenCore.efi` / `Golden Gate` → `/EFI/OC-GoldenGate/OpenCore.efi`) | OpenCore ピッカー (1つの config で両 OS) |
 | Golden Gate 側 | `EFI/OC-GoldenGate/` に別 OpenCore 一式 + 専用 config.plist (Tahoe config の複製から生成) | Tahoe と同じ config |
 | kext の切り分け | 不要 (専用 config は Golden Gate でしか起動しない) | `MinKernel=27.0.0` ゲートで Tahoe (Darwin 25) に読ませない |
 | Tahoe 起動への影響 | ほぼ無し。GG 側を壊しても Tahoe はそのまま起動する | GG 用変更が Tahoe の起動経路にも乗る |
@@ -71,7 +71,18 @@ OpenCore から OpenCore への chainload (`Misc>Entries` のデバイスパス
 IdeaPad 320 実機で `Nested ReRun not supported` /
 `StartImage failed - Already started` となり起動できない。
 `InstanceIdentifier` を分けても回避できない (2026-12-30 実機確定)。
-そのため分離方式の既定入口は rEFInd とする。rEFInd はインストール時に
+そのため分離方式の既定入口は rEFInd とする。ただし
+`EFI/BOOT/BOOTx64.efi` だけを rEFInd にしても、ファームウェアの
+ブートエントリが `\EFI\OC\OpenCore.efi` を直接指すため Tahoe の
+OpenCore が直接起動し、rEFInd は表示されない (2026-12-30 実機)。
+そこで Tahoe の `EFI/OC` 一式を `EFI/OC-Tahoe` へリネームし、
+`EFI/OC/OpenCore.efi` + `EFI/OC/refind.conf` を rEFInd シムにする。
+`EFI/BOOT/BOOTx64.efi` + `EFI/BOOT/refind.conf` と
+`EFI/refind/refind_x64.efi` + `refind.conf` にも同じバイナリ・
+同じメニュー (Tahoe は `/EFI/OC-Tahoe/OpenCore.efi`) を置く。
+適用済み (OC-Tahoe 存在 + シムが pin 済み rEFInd) での再実行は
+冪等で、想定外の状態 (OC と OC-Tahoe の両方に実 OpenCore 等) は
+書き込み前に拒否する。rEFInd はインストール時に
 公式 SourceForge
 (`https://sourceforge.net/projects/refind/files/0.14.2/refind-bin-0.14.2.zip/download`)
 から取得し、zip と `refind_x64.efi` の両方の SHA256 を pin と照合して
@@ -81,4 +92,6 @@ IdeaPad 320 実機で `Nested ReRun not supported` /
 ESP バックアップ直後の `refind` 段階 (管理者) で行う。既定が Tahoe
 なので、組立が失敗しても Tahoe がそのまま起動する。入口を戻す場合は
 `ggpatcher refind restore --efi-dir /Volumes/EFI/EFI --execute --confirm`
-(退避した `BOOTx64-OpenCore.efi` を `BOOTx64.efi` へ戻す)。
+(`EFI/OC` シムを除去し、`EFI/OC-Tahoe` を `EFI/OC` へ戻し、
+退避した `BOOTx64-OpenCore.efi` を `BOOTx64.efi` へ戻す。
+`LauncherOption` は `Disabled` のまま)。

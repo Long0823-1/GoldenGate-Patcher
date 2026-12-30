@@ -170,6 +170,30 @@ class ImportTahoeTest(unittest.TestCase):
         bundles = [e["BundlePath"] for e in gg2["Kernel"]["Add"]]
         self.assertEqual(len(bundles), len(set(bundles)))
 
+    def test_import_after_refind_shim_layout(self):
+        # Separate mode after the rEFInd shim: Tahoe lives in
+        # OC-Tahoe, EFI/OC is only the shim. Inventory/apply must
+        # read OC-Tahoe and leave both it and the shim untouched.
+        (self.efi / "OC").rename(self.efi / "OC-Tahoe")
+        (self.efi / "OC").mkdir()
+        (self.efi / "OC" / "OpenCore.efi").write_bytes(b"refind-shim")
+        (self.efi / "OC" / "refind.conf").write_text("timeout 5\n")
+        inv = import_tahoe.inventory(self.efi)
+        self.assertEqual(inv.wifi_inferred, "ForbiddenItlwm.kext")
+        kexts, acpi = import_tahoe.default_selection(inv)
+        plan = import_tahoe.plan_import(
+            inv, kexts, acpi, "ForbiddenItlwm.kext",
+            esp_free_bytes=1024 * 1024)
+        tahoe_before = (self.efi / "OC-Tahoe"
+                        / "config.plist").read_bytes()
+        result = import_tahoe.apply_import(
+            self.efi, plan, inv, Path(self.tmp.name) / "shim.tar")
+        self.assertIn("Kexts/ForbiddenItlwm.kext", result["copied"])
+        self.assertEqual(tahoe_before, (self.efi / "OC-Tahoe"
+                                        / "config.plist").read_bytes())
+        self.assertEqual((self.efi / "OC" / "OpenCore.efi").read_bytes(),
+                         b"refind-shim")
+
     def test_apply_refuses_shortfall_and_conflicts(self):
         plan = import_tahoe.plan_import(
             self.inv, ["Lilu.kext"], [], "ForbiddenItlwm.kext",

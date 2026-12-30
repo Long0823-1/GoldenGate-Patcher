@@ -132,7 +132,10 @@ def cmd_install(args) -> int:
         print(f"Existing ESP: {opts.esp_device or '(unspecified)'} "
               "(backed up; Golden Gate gets EFI/OC-GoldenGate/ with "
               "its own config.plist, Tahoe config gets no chainload "
-              "entry -- OpenCore cannot chainload OpenCore)")
+              "entry -- OpenCore cannot chainload OpenCore -- and "
+              "Tahoe's tree is renamed EFI/OC -> EFI/OC-Tahoe so "
+              "the firmware entry \\EFI\\OC\\OpenCore.efi "
+              "becomes the rEFInd shim)")
         print(esp_mod.refind_plan().render())
     else:
         print(f"Existing ESP: {opts.esp_device or '(unspecified)'} "
@@ -341,9 +344,13 @@ def cmd_pipeline_refind(args) -> int:
     """Install the rEFInd boot entry (separate mode), after ESP backup.
 
     Fetches rEFInd from the official SourceForge release and
-    verifies both SHA256 pins before any ESP write; the original
-    BOOTx64.efi is kept as BOOTx64-OpenCore.efi. Merge mode has a
-    single OpenCore picker, so it records a skip instead.
+    verifies both SHA256 pins before any ESP write. The firmware
+    boot entry points at \\EFI\\OC\\OpenCore.efi, so Tahoe's
+    EFI/OC tree is renamed to EFI/OC-Tahoe and EFI/OC becomes the
+    rEFInd shim; EFI/BOOT/BOOTx64.efi is rEFInd too (original kept
+    as BOOTx64-OpenCore.efi) and EFI/refind/ carries the same
+    menu. Merge mode has a single OpenCore picker, so it records
+    a skip instead.
     """
     from . import esp as esp_mod
     work = Path(args.work)
@@ -386,16 +393,27 @@ def cmd_pipeline_refind(args) -> int:
         "zip_sha256": esp_mod.REFIND_ZIP_SHA256,
         "efi_sha256": esp_mod.REFIND_EFI_SHA256,
         "boot_path": "EFI/BOOT/BOOTx64.efi",
+        "boot_conf_path": "EFI/BOOT/refind.conf",
         "retreat_path": f"EFI/BOOT/{esp_mod.BOOT_RETREAT_NAME}",
+        "tahoe_path": f"EFI/{esp_mod.TAHOE_OC_DIR}",
+        "shim_path": f"EFI/{esp_mod.SHIM_OC_DIR}/OpenCore.efi",
+        "shim_conf_path": f"EFI/{esp_mod.SHIM_OC_DIR}/refind.conf",
+        "refind_path": "EFI/refind/refind_x64.efi",
+        "conf_path": "EFI/refind/refind.conf",
+        "renamed_tahoe": report.renamed_tahoe,
         "retreated": report.retreated,
         "already_installed": report.already_installed,
         "tahoe_config_changed": report.tahoe_config_changed,
     }
+    marker_dir.mkdir(parents=True, exist_ok=True)
     (marker_dir / "refind-installed.json").write_text(
         json.dumps(record, indent=1, ensure_ascii=False) + "\n")
-    print("rEFInd入口を配置しました: EFI/BOOT/BOOTx64.efi "
+    print("rEFInd入口を配置しました: Tahoeは EFI/OC-Tahoe へ"
+          "リネーム、EFI/OC/OpenCore.efi と EFI/BOOT/BOOTx64.efi "
+          "が rEFInd シム "
           f"(元のBOOTx64.efiは EFI/BOOT/{esp_mod.BOOT_RETREAT_NAME} "
-          "へ退避、戻せます)。既定は「macOS Tahoe」(timeout 5)。")
+          "へ退避、refind restore で戻せます)。"
+          "既定は「macOS Tahoe」(timeout 5)。")
     return 0
 
 
@@ -416,8 +434,10 @@ def cmd_refind(args) -> int:
     try:
         if args.refind_command == "restore":
             restored = esp_mod.restore_refind_entry(efi)
-            print(f"元のBOOTx64.efiへ戻しました: {restored} "
-                  "(EFI/refind/ は残置)")
+            print("rEFIndシムを除去し、EFI/OC-Tahoe を EFI/OC へ"
+                  f"戻し、元のBOOTx64.efiへ戻しました: {restored} "
+                  "(退避ファイルと EFI/refind/ は残置、"
+                  "LauncherOption は Disabled のまま)")
             return 0
         cache = Path(args.cache).expanduser() if args.cache \
             else Path("~/gg-build/refind").expanduser()
@@ -427,7 +447,9 @@ def cmd_refind(args) -> int:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 3
     print(f"rEFInd {esp_mod.REFIND_VERSION} を配置しました: "
-          f"{report.boot_path} (退避: {report.retreat_path}, "
+          f"シム {report.shim_path} + {report.shim_conf_path}、"
+          f"Tahoe {report.tahoe_path}、BOOT {report.boot_path} "
+          f"(退避: {report.retreat_path}, "
           f"conf: {report.conf_path})")
     return 0
 
@@ -438,12 +460,14 @@ def cmd_import_tahoe(args) -> int:
     list: inventory + Wi-Fi candidates inferred from Tahoe (JSON with
     --json, for the GUI checklist). plan: sizes/conflicts/ESP fit for
     a selection. apply: dry-run unless --execute --confirm; backs up
-    the ESP tree (tar, outside the ESP) before copying. Tahoe's OC/
+    the ESP tree (tar, outside the ESP) before copying. Tahoe's
+    tree (OC-Tahoe/ after the rEFInd shim layout, OC/ before it)
     is never written.
     """
+    from . import esp as esp_mod
     from . import import_tahoe
     efi = Path(args.efi_dir).expanduser()
-    if not (efi / "OC" / "config.plist").is_file():
+    if not (esp_mod.tahoe_oc_dir(efi) / "config.plist").is_file():
         print(f"REFUSED: Tahoe OpenCore config not found under {efi}",
               file=sys.stderr)
         return 2
@@ -514,7 +538,7 @@ def cmd_import_tahoe(args) -> int:
     print(f"ESP backup: {result['backup']}")
     print(f"copied: {', '.join(result['copied']) or '(none)'}")
     print("OK: Tahoe configuration imported into OC-GoldenGate. "
-          "Tahoe OC/ untouched.")
+          "Tahoe tree untouched.")
     return 0
 
 
@@ -661,8 +685,9 @@ def main(argv=None) -> int:
     for name in ("list", "plan", "apply"):
         ip = it_sub.add_parser(name)
         ip.add_argument("--efi-dir", required=True,
-                        help="EFI folder containing OC/ (Tahoe) and "
-                             "OC-GoldenGate/")
+                        help="EFI folder containing Tahoe's tree "
+                             "(OC-Tahoe/ after the rEFInd shim, "
+                             "OC/ before it) and OC-GoldenGate/")
         ip.add_argument("--json", action="store_true")
         ip.add_argument("--esp-free-mib", type=float, default=0,
                         help="measured ESP free space")
@@ -683,14 +708,16 @@ def main(argv=None) -> int:
     rf_top = sub.add_parser(
         "refind",
         help="rEFInd boot entry: plan / install / restore "
-             "(separate mode; OpenCore cannot chainload OpenCore)")
+             "(separate mode; EFI/OC becomes the rEFInd shim, "
+             "Tahoe moves to EFI/OC-Tahoe)")
     rf_sub = rf_top.add_subparsers(dest="refind_command",
                                    required=True)
     for name in ("plan", "install", "restore"):
         rp = rf_sub.add_parser(name)
         rp.add_argument("--efi-dir", default="/Volumes/EFI/EFI",
-                        help="EFI folder containing OC/ and "
-                             "OC-GoldenGate/")
+                        help="EFI folder containing OC/ (Tahoe, "
+                             "or the rEFInd shim with Tahoe in "
+                             "OC-Tahoe/) and OC-GoldenGate/")
         rp.add_argument("--cache", default="",
                         help="rEFInd download cache "
                              "(default ~/gg-build/refind)")

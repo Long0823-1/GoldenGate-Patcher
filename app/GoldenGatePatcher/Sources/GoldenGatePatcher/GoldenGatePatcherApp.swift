@@ -171,9 +171,11 @@ struct ContentView: View {
 
     private var installConfirmMessage: String {
         let mode = options.configMode == "separate"
-            ? "分離。OC-GoldenGate を追加し、入口は rEFInd"
-                + "（既定 macOS Tahoe、timeout 5。元の BOOTx64.efi"
-                + " は BOOTx64-OpenCore.efi へ退避）"
+            ? "分離。OC-GoldenGate を追加し、Tahoe の EFI/OC は"
+                + " EFI/OC-Tahoe へリネームして EFI/OC を rEFInd"
+                + " シムにする（既定 macOS Tahoe、timeout 5。"
+                + "元の BOOTx64.efi は BOOTx64-OpenCore.efi"
+                + " へ退避、戻せる）"
             : "マージ。既存configへ統合"
         return "対象コンテナ: \(options.container)"
             + "（\(options.partitionName), \(options.sizeGiB) GiB）\n"

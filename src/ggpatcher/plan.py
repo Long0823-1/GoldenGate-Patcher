@@ -93,11 +93,18 @@ def make_plan(disk: DiskState, size_gib: int, name: str = "Golden Gate") -> Plan
         "keeps no chainload entry: OpenCore cannot chainload OpenCore "
         "(Nested ReRun / Already started).",
         "Install rEFInd 0.14.2 as the boot entry (official "
-        "SourceForge download, SHA256-verified; original "
-        "EFI/BOOT/BOOTx64.efi kept as BOOTx64-OpenCore.efi): "
-        "timeout 5, default 'macOS Tahoe' (/EFI/OC/OpenCore.efi), "
-        "'Golden Gate' (/EFI/OC-GoldenGate/OpenCore.efi), "
-        "scanfor manual.",
+        "SourceForge download, SHA256-verified). The firmware "
+        "boot entry points at \\EFI\\OC\\OpenCore.efi, so "
+        "Tahoe's EFI/OC tree is renamed to EFI/OC-Tahoe and "
+        "EFI/OC/OpenCore.efi + EFI/OC/refind.conf become the "
+        "rEFInd shim; EFI/BOOT/BOOTx64.efi is rEFInd too "
+        "(original kept as BOOTx64-OpenCore.efi) with "
+        "EFI/BOOT/refind.conf and EFI/refind/ carrying the same "
+        "menu: timeout 5, default 'macOS Tahoe' "
+        "(/EFI/OC-Tahoe/OpenCore.efi), 'Golden Gate' "
+        "(/EFI/OC-GoldenGate/OpenCore.efi), scanfor manual. "
+        "Restore removes the shim, renames OC-Tahoe back to OC "
+        "and puts the kept BOOTx64.efi back.",
         "bless the Golden Gate System snapshot; the rEFInd menu then "
         "offers both Tahoe (default) and Golden Gate.",
     ]
