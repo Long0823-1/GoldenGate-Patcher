@@ -674,10 +674,10 @@ def parse_snapshots(text: str) -> list:
             continue
         if current is None:
             continue
-        m = re.match(r"\s*Name:\s+(\S+)", line)
+        m = re.match(r"[\s|]*Name:\s+(\S+)", line)
         if m:
             current["name"] = m.group(1)
-        m = re.match(r"\s*XID:\s+(\d+)", line)
+        m = re.match(r"[\s|]*XID:\s+(\d+)", line)
         if m:
             current["xid"] = int(m.group(1))
             if "Will root to" in line:
