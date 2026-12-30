@@ -1,12 +1,13 @@
 {
  "hao-patcher": {
-  "commit": "c2ca5b08657425afd3c9d9d50e7cbae5fde03ff6",
-  "note": "Container-target mode (PR #1) + container flags + already-unmounted fix (IdeaPad 320 real assembly 2026-12-30: layout step re-unmounted the placeholder prepare had unmounted). Kits staged at 632c97dc remain accepted; the hao-assemble binary must be built from this commit (provenance-checked, never a stale binary in the work dir).",
+  "commit": "86c1e775e4de272764bde9b651d4820182c6c6d5",
+  "note": "Container-target mode (PR #1) + container flags + already-unmounted fix + failed-run work folder moves aside so assembly can be restarted (IdeaPad 320 real assembly 2026-12-30: assemble-local/work residue made mkdir fail). Kits staged at 632c97dc/c2ca5b08 remain accepted; the hao-assemble binary must be built from this commit (provenance-checked, never a stale binary in the work dir).",
   "repo": "Long0823-1/hao-patcher",
   "status": "current",
   "url": "https://github.com/Long0823-1/hao-patcher.git",
   "also_accepted_kit_commits": [
-   "632c97dc33c99557571cf1ef94618c443aba6336"
+   "632c97dc33c99557571cf1ef94618c443aba6336",
+   "c2ca5b08657425afd3c9d9d50e7cbae5fde03ff6"
   ]
  },
  "hao-runtime": {
