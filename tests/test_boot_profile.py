@@ -78,6 +78,15 @@ class BootProfileTest(unittest.TestCase):
         assert new["Kernel"]["Quirks"] == {
             "SetApfsTrimTimeout": -1, "AppleXcpmCfgLock": True}
         assert new["Booter"]["Quirks"] == {"ProvideCustomSlide": True}
+        # Panic capture survives Tahoe quirks sync: picker sets
+        # PanicNoKextDump=false on GG, boot-profile must keep it
+        # (otherwise the two plans oscillate).
+        cfg = config()
+        cfg["Kernel"]["Quirks"]["PanicNoKextDump"] = False
+        t = tahoe()
+        t["Kernel"]["Quirks"]["PanicNoKextDump"] = True
+        new2, _ = bp.apply_boot_profile(cfg, t)
+        assert new2["Kernel"]["Quirks"]["PanicNoKextDump"] is False
         assert new["Kernel"]["Emulate"]["DummyPowerManagement"]
         args = new["NVRAM"]["Add"][bp.BOOT_ARGS_GUID]["boot-args"]
         # Tahoe-donor GPU driver incomplete by default:

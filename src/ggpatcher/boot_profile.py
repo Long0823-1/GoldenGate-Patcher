@@ -308,6 +308,13 @@ def _merge_tahoe_base(new: dict, tahoe: dict, report) -> None:
         # DummyPowerManagement belongs under Kernel.Emulate;
         # OpenCore never reads it from Kernel.Quirks.
         quirks.pop("DummyPowerManagement", None)
+        # Panic capture (picker verbose standard) sets
+        # Kernel.Quirks.PanicNoKextDump=false on the GG side;
+        # Tahoe sync must not revert it or picker/boot-profile
+        # plans oscillate and the capture is lost.
+        if section == "Kernel" and new.get("Kernel", {}) \
+                .get("Quirks", {}).get("PanicNoKextDump") is False:
+            quirks["PanicNoKextDump"] = False
         if new.get(section, {}).get("Quirks") != quirks:
             new.setdefault(section, {})["Quirks"] = quirks
             report.changes.append(
