@@ -631,17 +631,22 @@ class CarrierGateTest(unittest.TestCase):
 
     def test_outputs_form_refused_until_pin_accepts_it(self):
         add_carrier(self.kit, "outputs")
+        # A pin whose hao-patcher reads only the producer form refuses
+        # the outputs form before assembly.
+        pins = json.loads(json.dumps(self.pins))
+        pins["hao-patcher"]["carrier_outputs_form_accepted"] = False
         problems = self.upstream.kit_carrier_problems(
-            self.kit, self.pins)
+            self.kit, pins)
         self.assertEqual(len(problems), 1)
         self.assertIn("outputs", problems[0])
         self.assertIn("producer形式", problems[0])
-        # Once the pinned hao-patcher accepts both forms, the same
-        # existing kit is usable without re-staging.
-        pins = json.loads(json.dumps(self.pins))
-        pins["hao-patcher"]["carrier_outputs_form_accepted"] = True
+        # The current pin (hao-patcher 7af1a72b) accepts both forms,
+        # so the existing kit is usable without re-staging.
+        self.assertTrue(
+            self.pins["hao-patcher"]["carrier_outputs_form_accepted"])
         self.assertEqual(
-            self.upstream.kit_carrier_problems(self.kit, pins), [])
+            self.upstream.kit_carrier_problems(self.kit, self.pins),
+            [])
 
     def test_missing_hashes_refused(self):
         add_carrier(self.kit, "none")
@@ -661,12 +666,12 @@ class CarrierGateTest(unittest.TestCase):
             self.kit, self.pins)
         self.assertTrue(any("codeid_carrier" in p for p in problems))
 
-    def test_stage_kit_refuses_outputs_form(self):
+    def test_stage_kit_accepts_outputs_form_at_current_pin(self):
         from types import SimpleNamespace
         from ggpatcher import cli
         add_carrier(self.kit, "outputs")
         rc = cli.cmd_pipeline_stage_kit(
             SimpleNamespace(kit=str(self.kit), work=self.tmp.name))
-        self.assertEqual(rc, 3)
-        self.assertFalse(
+        self.assertEqual(rc, 0)
+        self.assertTrue(
             self.upstream.declarations_path(self.kit).exists())
