@@ -14,7 +14,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from . import gpu, pipeline, plan as plan_mod, preflight, upstream
+from . import gpu, pipeline, plan as plan_mod, preflight, recreate, upstream
 from .options import Options
 
 
@@ -218,6 +218,59 @@ def cmd_pipeline(args) -> int:
             return handled
     return pipeline.run_pipeline(
         opts, work, execute=args.execute,
+        confirm_container=args.confirm_container,
+        original_user=os.environ.get("GG_ORIGINAL_USER", ""))
+
+
+def cmd_recreate(args) -> int:
+    """Recreate Golden Gate: delete its container, recreate with a
+    clear name/size, reassemble from the existing kit.
+
+    GUI equivalent of ~/gg-build/sudo-recreate.sh. Dry-run (plan)
+    by default; execution requires --execute and
+    --confirm-container repeating the re-identified Golden Gate
+    container. With --elevate the admin password is asked once at
+    the start. Tahoe's container has no deletion path.
+    """
+    import os
+    opts = _options_from(args)
+    opts.mode = "partition"
+    if args.size_gib is None and not args.options:
+        opts.size_gib = 86
+    work = Path(opts.work or "~/gg-build").expanduser()
+    if args.recreate_command == "plan" or not args.execute:
+        return recreate.run_recreate(opts, work, execute=False)
+    if args.elevate and not (hasattr(os, "geteuid")
+                             and os.geteuid() == 0):
+        argv = [sys.executable, "-m", "ggpatcher", "recreate", "run",
+                "--execute",
+                "--confirm-container", args.confirm_container]
+        if args.options:
+            argv += ["--options", args.options]
+        for flag, value in (("--size-gib", args.size_gib),
+                            ("--esp-device", args.esp_device),
+                            ("--partition-name", args.partition_name),
+                            ("--kit", args.kit),
+                            ("--work", args.work),
+                            ("--config-mode", args.config_mode),
+                            ("--gpu-family", args.gpu_family),
+                            ("--assistant-app", args.assistant_app)):
+            if value not in (None, ""):
+                argv += [flag, str(value)]
+        if args.verbose_boot is not None:
+            argv.append("--verbose-boot" if args.verbose_boot
+                        else "--no-verbose-boot")
+        if args.bundle_assistant_app is not None:
+            argv.append("--bundle-assistant-app"
+                        if args.bundle_assistant_app
+                        else "--no-bundle-assistant-app")
+        print("管理者パスワードを1回だけ求めます "
+              "(GGコンテナ削除・再作成・再組立)。", flush=True)
+        import subprocess
+        return subprocess.run(pipeline.elevation_command(
+            argv, os.environ.get("USER", ""))).returncode
+    return recreate.run_recreate(
+        opts, work, execute=True,
         confirm_container=args.confirm_container,
         original_user=os.environ.get("GG_ORIGINAL_USER", ""))
 
@@ -1228,6 +1281,27 @@ def main(argv=None) -> int:
     aa.add_argument("--assistant-app", default="")
     aa.add_argument("--no-bundle", action="store_true")
     aa.set_defaults(fn=cmd_pipeline_assistant_app)
+
+    rc_top = sub.add_parser(
+        "recreate",
+        help="recreate Golden Gate: delete its container, recreate "
+             "with a clear name/size, reassemble from the existing "
+             "kit (picker narrowing, first-boot verbose, ESP "
+             "auto-ensuring, assistant app); dry-run by default, "
+             "--execute --elevate asks the admin password once; "
+             "Tahoe's container is never deleted")
+    rc_sub = rc_top.add_subparsers(dest="recreate_command",
+                                   required=True)
+    for name in ("plan", "run"):
+        rp = rc_sub.add_parser(name)
+        add_options(rp)
+        rp.add_argument("--execute", action="store_true")
+        rp.add_argument("--elevate", action="store_true",
+                        help="ask the admin password once at the start")
+        rp.add_argument("--confirm-container", default="",
+                        help="repeat the re-identified Golden Gate "
+                             "container to delete (see plan)")
+        rp.set_defaults(fn=cmd_recreate)
 
     it = sub.add_parser(
         "import-tahoe",

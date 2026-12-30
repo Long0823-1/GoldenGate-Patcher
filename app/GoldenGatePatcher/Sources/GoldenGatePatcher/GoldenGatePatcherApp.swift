@@ -90,6 +90,9 @@ struct ContentView: View {
     @State private var confirmPicker = false
     @State private var confirmCleanup = false
     @State private var confirmSeparate = false
+    @State private var confirmRecreate = false
+    // Recreate size defaults to the verified 86GB container.
+    @State private var recreateSizeGiB = 86
 
     /// Pipeline stages in order; mirrors ggpatcher.pipeline.
     private let pipelineStages = [
@@ -107,11 +110,18 @@ struct ContentView: View {
         ("picker", "ピッカー絞り込み・ボリューム名 (管理者)"),
         ("assistant-app", "アシスタントApp同梱 (管理者)"),
     ]
+    /// Recreate runs show their deletion stage first.
+    private var displayStages: [(String, String)] {
+        stageStates["recreate"] == nil
+            ? pipelineStages
+            : [("recreate", "GGコンテナ削除・再作成 (管理者)")]
+                + pipelineStages
+    }
     private var pipelineProgress: Double {
-        let done = pipelineStages.filter {
+        let done = displayStages.filter {
             ["done", "skipped"].contains(stageStates[$0.0] ?? "")
         }.count
-        return Double(done) / Double(pipelineStages.count)
+        return Double(done) / Double(displayStages.count)
     }
 
     private var isUSB: Bool { options.mode == "usb" }
@@ -274,9 +284,36 @@ struct ContentView: View {
             }
             .disabled(running)
 
+            Divider()
+            Text("Golden Gate再生成").font(.headline)
+            Text("Golden Gateコンテナを削除し、分かりやすい名前・"
+                 + "指定サイズで再作成して、既存kitで再組立します"
+                 + "（ピッカー絞り込み・初回verbose・ESP空き自動確保・"
+                 + "アシスタントApp同梱まで一連）。対象は名前・store・"
+                 + "起動中コンテナで再特定し、Tahoeのコンテナは"
+                 + "削除しません。まず計画で対象コンテナを確認し、"
+                 + "「対象コンテナ」欄にその番号を入れてください。")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("再作成サイズ: \(recreateSizeGiB) GB")
+                Slider(value: Binding(
+                    get: { Double(recreateSizeGiB) },
+                    set: { recreateSizeGiB = Int($0) }),
+                    in: 60...200, step: 1)
+            }
+            .disabled(running)
+            HStack {
+                Button("再生成計画") {
+                    runCore(recreateArgs(execute: false))
+                }
+                Button("Golden Gateを再生成") { confirmRecreate = true }
+                    .disabled(options.container.isEmpty)
+            }
+            .disabled(running)
+
             if !stageStates.isEmpty {
                 ProgressView(value: pipelineProgress)
-                ForEach(pipelineStages, id: \.0) { stage in
+                ForEach(displayStages, id: \.0) { stage in
                     HStack {
                         Text(stage.1)
                         Spacer()
@@ -381,6 +418,29 @@ struct ContentView: View {
                  + "ものは消しません。")
         }
         .confirmationDialog(
+            "Golden Gateを再生成しますか？",
+            isPresented: $confirmRecreate) {
+            Button("削除して再生成", role: .destructive) {
+                stageStates = [:]
+                runCore(recreateArgs(execute: true))
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("警告: Golden Gateコンテナ \(options.container) "
+                 + "を削除します。Golden Gate側のデータは消えます。\n"
+                 + "「\(options.partitionName)」\(recreateSizeGiB)GB "
+                 + "として再作成し、既存kitで再組立します"
+                 + "（ピッカー絞り込み・初回verbose "
+                 + (options.verboseBoot ? "ON" : "OFF")
+                 + "・ESP空き自動確保・アシスタントApp同梱 "
+                 + (options.bundleAssistantApp ? "ON" : "OFF")
+                 + "）。\n対象は実行直前に名前・store・起動中"
+                 + "コンテナで再特定され、一致しなければ停止します。"
+                 + "Tahoeは消えません。ESPは削除前にバックアップ"
+                 + "します。管理者パスワードは開始時に1回だけ"
+                 + "求められます。")
+        }
+        .confirmationDialog(
             "GG側OCを生成/更新しますか？",
             isPresented: $confirmSeparate) {
             Button("生成/更新", role: .destructive) {
@@ -392,6 +452,20 @@ struct ContentView: View {
                  + "ESP空きは自動確保し、優先順位で除外したものは"
                  + "表示されます。適用前にESP全体をバックアップします。")
         }
+    }
+
+    private func recreateArgs(execute: Bool) -> [String] {
+        var args = ["recreate", execute ? "run" : "plan",
+                    "--options", optionsFile(sizeGiB: recreateSizeGiB)]
+        if execute {
+            // One admin authorization at the start; the core
+            // re-identifies the Golden Gate container and refuses
+            // unless it matches this confirmation. Tahoe's
+            // container has no deletion path.
+            args += ["--execute", "--elevate",
+                     "--confirm-container", options.container]
+        }
+        return args
     }
 
     private func pickerArgs(execute: Bool) -> [String] {
@@ -463,8 +537,9 @@ struct ContentView: View {
     }
 
     /// Write the current options as JSON for the core; returns the path.
-    private func optionsFile() -> String {
+    private func optionsFile(sizeGiB: Int? = nil) -> String {
         var opts = options
+        if let sizeGiB { opts.sizeGiB = sizeGiB }
         // Bundle this very app into Golden Gate Data /Applications.
         if opts.bundleAssistantApp {
             opts.assistantApp = Bundle.main.bundlePath

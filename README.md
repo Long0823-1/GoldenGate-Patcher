@@ -134,7 +134,14 @@ open dist/GoldenGatePatcher.app
    進捗バーと段階ログで状態を確認できる。失敗したら原因を直して
    再実行すれば、完了済み段階を飛ばして再開する。
 5. 「上流チェック」で hao-patcher / hao-runtime の更新有無を確認できる。
-6. Tahoe 構成の流用は標準生成 (`gg-config` 段階) に含まれるため、
+6. 「Golden Gate再生成」で GG コンテナを削除し、分かりやすい名前・
+   指定サイズ (既定 86GB) で再作成して既存 kit で再組立できる
+   (ピッカー絞り込み・初回 verbose・ESP 空き自動確保・アシスタント
+   App 同梱まで一連、認可は開始時に1回)。まず「再生成計画」で
+   対象コンテナを確認し、「対象コンテナ」欄へ入れてから実行する。
+   対象は名前・store・起動中コンテナで再特定され、Tahoe の
+   コンテナは削除されない。GG 側データは消える。
+7. Tahoe 構成の流用は標準生成 (`gg-config` 段階) に含まれるため、
    別途の取り込み適用は不要です。Golden Gate 起動後は同梱された
    GoldenGatePatcher (Launchpad /「アプリケーション」) から
    ピッカー/verbose 切替、ESP 調整、GG 側 OC 再生成ができます。
@@ -152,6 +159,9 @@ python3 -m ggpatcher pipeline status --options opts.json   # 段階状態
 python3 -m ggpatcher pipeline run --options opts.json \
     --execute --elevate --confirm-container disk1    # 全工程 (認可1回)
 python3 -m ggpatcher check-upstream                  # 上流更新チェック
+python3 -m ggpatcher recreate plan --esp-device disk0s2  # 再生成計画 (dry-run)
+python3 -m ggpatcher recreate run --options opts.json \
+    --execute --elevate --confirm-container disk1    # GG削除→再作成→再組立 (認可1回)
 python3 -m ggpatcher refind plan                     # rEFInd入口の計画表示
 python3 -m ggpatcher refind install --efi-dir /Volumes/EFI/EFI \
     --execute --confirm                              # rEFInd入口を配置
