@@ -118,7 +118,7 @@ struct ContentView: View {
         ("build-assemble", "hao-assembleをpinからビルド"),
         ("assemble", "対象コンテナへ組立 (管理者)"),
         ("picker", "ピッカー絞り込み・ボリューム名 (管理者)"),
-        ("boot-profile", "最小起動プロファイル (管理者)"),
+        ("boot-profile", "起動プロファイル (管理者)"),
         ("assistant-app", "アシスタントApp同梱 (管理者)"),
     ]
     /// Recreate runs show their deletion stage first.
@@ -184,10 +184,13 @@ struct ContentView: View {
         let oclp = oclpWifiBt ? "あり" : "なし (既定)"
         let services = servicesEnabled
             ? "有効 (既定、Bluetooth kextはTahoe構成流用)" : "無効"
-        return "-igfxvesa (VESA/ソフトウェア描画)、"
+        return "Tahoe同一identity/quirks/boot-args、"
+            + "-igfxvesa・amfi_force_policy除去(KBL framebuffer)、"
+            + "ネットワーク/Bluetooth kext有効化、"
             + "OCLP Wi-Fi/Bluetoothパッチ\(oclp)、"
-            + "非必須kext無効化、"
-            + "bluetoothd/searchpartyd/mds\(services)を適用します。"
+            + "bluetoothd/searchpartyd/mds\(services)、"
+            + "printf洪水抑制、skip-hello無効化(ユーザ未作成時)、"
+            + "Spotlight索引リセットを適用します。"
             + "適用前にESP全体をバックアップします。"
     }
 
@@ -326,10 +329,10 @@ struct ContentView: View {
             }
             .disabled(running)
             HStack {
-                Button("最小起動プロファイル計画") {
+                Button("起動プロファイル計画") {
                     runCore(bootProfileArgs(execute: false))
                 }
-                Button("最小起動プロファイルを適用") {
+                Button("起動プロファイルを適用") {
                     confirmBootProfile = true
                 }
             }
@@ -551,7 +554,7 @@ struct ContentView: View {
         if execute {
             let stamp = ISO8601DateFormatter().string(from: Date())
                 .replacingOccurrences(of: ":", with: "")
-            args += ["--execute", "--confirm",
+            args += ["--execute", "--confirm", "--elevate",
                      "--backup", NSHomeDirectory()
                         + "/gg-build/backup/esp-before-boot-profile-"
                         + stamp + ".tar"]

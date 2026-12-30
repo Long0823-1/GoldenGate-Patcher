@@ -164,6 +164,10 @@ class VolumeGroup:
         return str(self.volumes.get(role, {})
                    .get("DeviceIdentifier", "") or "")
 
+    def uuid(self, role: str) -> str:
+        return str(self.volumes.get(role, {})
+                   .get("APFSVolumeUUID", "") or "")
+
 
 def _volume_group(container: dict) -> VolumeGroup:
     group = VolumeGroup(container=container.get("ContainerReference", ""))

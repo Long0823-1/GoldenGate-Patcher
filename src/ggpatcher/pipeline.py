@@ -230,10 +230,11 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
                          "--partition-name", opts.partition_name,
                          "--verbose-boot" if opts.verbose_boot
                          else "--no-verbose-boot"]]),
-        # Minimal first-boot profile: -igfxvesa, OCLP Wi-Fi/BT
-        # off unless Tahoe's configuration has it, crash-loop
-        # launchd services disabled in GG Data.
-        Stage("boot-profile", "最小起動プロファイル",
+        # First-boot profile (2026-12-30 全修正): Tahoe identity/
+        # quirks/boot-args base, -igfxvesa/amfi_force_policy out,
+        # network+BT on, OCLP off unless Tahoe has it, services
+        # enabled, printf flood silenced, GG Data side fixed.
+        Stage("boot-profile", "起動プロファイル",
               privileged=True,
               marker="boot-profile/boot-profile.json",
               commands=[[sys.executable, "-m", "ggpatcher",

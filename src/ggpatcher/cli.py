@@ -740,12 +740,16 @@ def cmd_picker(args) -> int:
 
 
 def cmd_boot_profile(args) -> int:
-    """Minimal first-boot profile, plan or apply.
+    """First-boot profile, plan or apply (2026-12-30 全修正).
 
-    -igfxvesa (VESA/software rendering), OCLP Wi-Fi/Bluetooth
-    patches off by default (selectable; initial value inferred
-    from the Tahoe configuration), non-essential kexts off, and
-    crash-looping launchd services disabled in GG Data.
+    Tahoe identity/quirks/boot-args as the base (hao generic
+    overwrite undone), -igfxvesa and amfi_force_policy removed,
+    network + Bluetooth kexts on, OCLP Wi-Fi/Bluetooth selectable
+    (default inferred from Tahoe, off when absent),
+    bluetoothd/searchpartyd/mds enabled, NX/IntelCommpage printf
+    flood silenced, and the GG Data side (skip-hello off while no
+    user, Spotlight reset, Tahoe volumes noauto, timezone/host
+    names inherited). See boot_profile.py.
     """
     import plistlib
     from . import boot_profile, esp as esp_mod
@@ -755,11 +759,11 @@ def cmd_boot_profile(args) -> int:
         print(f"REFUSED: Golden Gate config not found: {gg_path}",
               file=sys.stderr)
         return 2
+    tahoe_path = esp_mod.tahoe_oc_dir(efi) / "config.plist"
+    tahoe = plistlib.loads(tahoe_path.read_bytes()) \
+        if tahoe_path.is_file() else {}
     oclp = args.oclp_wifi_bt
     if oclp is None:
-        tahoe_path = esp_mod.tahoe_oc_dir(efi) / "config.plist"
-        tahoe = plistlib.loads(tahoe_path.read_bytes()) \
-            if tahoe_path.is_file() else {}
         oclp = boot_profile.infer_oclp_wifi_bt(tahoe)
         print(f"OCLP Wi-Fi/Bluetoothパッチ: Tahoe構成から推測して"
               f"{'あり' if oclp else 'なし (既定)'}")
@@ -768,14 +772,14 @@ def cmd_boot_profile(args) -> int:
               f"{'あり' if oclp else 'なし'} (明示指定)")
     gg = plistlib.loads(gg_path.read_bytes())
     gg_new, report = boot_profile.apply_boot_profile(
-        gg, minimal=args.minimal, oclp_wifi_bt=oclp,
+        gg, tahoe or None, minimal=args.minimal, oclp_wifi_bt=oclp,
         services=args.services)
     for change in report.changes:
         print(f"  GG config: {change}")
     if not report.changes:
         print("  GG config: 差分なし (適用済み)")
     tahoe_dir = esp_mod.tahoe_oc_dir(efi)
-    bt_plan = boot_profile.bluetooth_kext_files_plan(
+    bt_plan = boot_profile.kext_files_plan(
         efi, gg_new, tahoe_dir)
     for bundle, _src, _dst, size in bt_plan:
         print(f"  GG Kexts: {bundle} をTahoe構成からコピー "
@@ -783,9 +787,10 @@ def cmd_boot_profile(args) -> int:
     data_root = Path(args.gg_data_dir).expanduser() \
         if args.gg_data_dir else None
     if data_root is not None:
-        _p, _c, _n, changes = boot_profile.disabled_plist_plan(
-            data_root, minimal=args.minimal, oclp_wifi_bt=oclp,
-            services=args.services)
+        changes = boot_profile.data_side_plan(
+            data_root, minimal=args.minimal,
+            services=args.services,
+            exclude_volume_uuids=args.exclude_volume_uuid)
         for change in changes:
             print(f"  GG Data: {change}")
         if not changes:
@@ -794,6 +799,28 @@ def cmd_boot_profile(args) -> int:
         print("Plan only -- nothing was written. "
               "Apply with --execute --confirm --backup <tar>.")
         return 0
+    import os
+    if getattr(args, "elevate", False) and not (
+            hasattr(os, "geteuid") and os.geteuid() == 0):
+        # GG Data side needs root; ask the admin password once
+        # (macOS system dialog, never seen or logged here).
+        from . import pipeline as pipeline_mod
+        argv = [sys.executable, "-m", "ggpatcher", "boot-profile",
+                "apply", "--efi-dir", args.efi_dir,
+                "--execute", "--confirm",
+                "--backup", args.backup,
+                "--minimal" if args.minimal else "--no-minimal",
+                "--oclp-wifi-bt" if oclp else "--no-oclp-wifi-bt",
+                "--services" if args.services else "--no-services"]
+        if args.gg_data_dir:
+            argv += ["--gg-data-dir", args.gg_data_dir]
+        for uuid in args.exclude_volume_uuid:
+            argv += ["--exclude-volume-uuid", uuid]
+        print("管理者パスワードを1回だけ求めます "
+              "(GG Data側の適用)。", flush=True)
+        import subprocess
+        return subprocess.run(pipeline_mod.elevation_command(
+            argv, os.environ.get("USER", ""))).returncode
     if not args.confirm or not args.backup:
         print("REFUSED: --confirm and --backup <path.tar> are "
               "required to apply.", file=sys.stderr)
@@ -813,17 +840,21 @@ def cmd_boot_profile(args) -> int:
                   f"(必要 {needed / 1048576:.1f}MiB)。",
                   file=sys.stderr)
             return 3
-        for bundle in boot_profile.copy_bluetooth_kext_files(bt_plan):
-            print(f"Bluetooth kextコピー: {bundle}")
+        for bundle in boot_profile.copy_kext_files(bt_plan):
+            print(f"kextコピー: {bundle}")
     if gg_new != gg:
         gg_path.write_bytes(plistlib.dumps(gg_new))
         print(f"Golden Gate config更新: {gg_path}")
+    for change in boot_profile.quiet_intelcommpage(efi):
+        print(change)
     if data_root is not None:
-        path, changes = boot_profile.write_disabled_plist(
+        changes = boot_profile.apply_data_side(
             data_root, minimal=args.minimal, oclp_wifi_bt=oclp,
-            services=args.services)
-        print(f"launchd disabled更新: {path} ({len(changes)}件)")
-    print("OK: 最小起動プロファイルを適用しました。")
+            services=args.services,
+            exclude_volume_uuids=args.exclude_volume_uuid)
+        for change in changes:
+            print(f"  GG Data: {change}")
+    print("OK: 起動プロファイルを適用しました。")
     return 0
 
 
@@ -835,7 +866,7 @@ def cmd_pipeline_boot_profile(args) -> int:
     marker_dir = work / "boot-profile"
     marker_dir.mkdir(parents=True, exist_ok=True)
     try:
-        _tahoe, gg_group, problems = _apfs_groups(
+        tahoe_group, gg_group, problems = _apfs_groups(
             args.partition_name)
     except (OSError, ValueError) as exc:
         print(f"REFUSED: ボリュームを確認できません ({exc})。",
@@ -862,10 +893,10 @@ def cmd_pipeline_boot_profile(args) -> int:
         gg_path = efi / esp_mod.GG_OC_DIR / "config.plist"
         gg = plistlib.loads(gg_path.read_bytes())
         gg_new, report = boot_profile.apply_boot_profile(
-            gg, minimal=True, oclp_wifi_bt=oclp,
+            gg, tahoe or None, minimal=True, oclp_wifi_bt=oclp,
             services=args.services)
         record["services"] = args.services
-        bt_plan = boot_profile.bluetooth_kext_files_plan(
+        bt_plan = boot_profile.kext_files_plan(
             efi, gg_new, esp_mod.tahoe_oc_dir(efi))
         if bt_plan:
             needed = sum(size for *_x, size in bt_plan)
@@ -875,29 +906,34 @@ def cmd_pipeline_boot_profile(args) -> int:
                 print("REFUSED: ESP空きが不足しています。",
                       file=sys.stderr)
                 return 3
-            for bundle in boot_profile.copy_bluetooth_kext_files(
-                    bt_plan):
+            for bundle in boot_profile.copy_kext_files(bt_plan):
                 record["changes"].append(
-                    f"Bluetooth kextコピー: {bundle}")
+                    f"kextコピー: {bundle}")
         if gg_new != gg:
             gg_path.write_bytes(plistlib.dumps(gg_new))
         record["changes"] += report.changes
+        record["changes"] += boot_profile.quiet_intelcommpage(efi)
     device = gg_group.device("Data")
     with esp_mod.borrow_volume_mount(device) as mount:
         if not mount:
             print(f"REFUSED: Golden Gate Data ({device}) を"
                   "マウントできません。", file=sys.stderr)
             return 3
-        _path, changes = boot_profile.write_disabled_plist(
+        exclude = [tahoe_group.uuid(role)
+                   for role in ("Data", "System")
+                   if tahoe_group is not None] \
+            if tahoe_group is not None else []
+        changes = boot_profile.apply_data_side(
             Path(mount), minimal=True,
             oclp_wifi_bt=record["oclp_wifi_bt"],
-            services=args.services)
+            services=args.services,
+            exclude_volume_uuids=exclude)
         record["changes"] += changes
     (marker_dir / "boot-profile.json").write_text(
         json.dumps(record, indent=1, ensure_ascii=False) + "\n")
     for change in record["changes"]:
         print(f"  {change}")
-    print("最小起動プロファイル適用完了 "
+    print("起動プロファイル適用完了 "
           f"(OCLP Wi-Fi/Bluetooth: "
           f"{'あり' if record['oclp_wifi_bt'] else 'なし'})。")
     return 0
@@ -1447,8 +1483,8 @@ def main(argv=None) -> int:
     aa.set_defaults(fn=cmd_pipeline_assistant_app)
     bp = pl_sub.add_parser(
         "boot-profile",
-        help="minimal first-boot profile (-igfxvesa, OCLP "
-             "Wi-Fi/Bluetooth off unless Tahoe has it)")
+        help="first-boot profile (Tahoe identity/quirks, "
+             "network/BT on, OCLP off unless Tahoe has it)")
     bp.add_argument("--work", required=True)
     bp.add_argument("--esp-device", required=True)
     bp.add_argument("--partition-name", default="Golden Gate")
@@ -1608,10 +1644,11 @@ def main(argv=None) -> int:
 
     bp_top = sub.add_parser(
         "boot-profile",
-        help="minimal first-boot profile: -igfxvesa, OCLP "
-             "Wi-Fi/Bluetooth selectable (default inferred from "
-             "Tahoe, off when absent), bluetoothd/searchpartyd/mds "
-             "enabled by default")
+        help="first-boot profile: Tahoe identity/quirks/"
+             "boot-args base, -igfxvesa/amfi_force_policy removed, "
+             "network+Bluetooth kexts on, OCLP selectable "
+             "(default inferred from Tahoe), services enabled, "
+             "printf flood silenced, GG Data side fixed")
     bp_sub = bp_top.add_subparsers(dest="boot_profile_command",
                                    required=True)
     for name in ("plan", "apply"):
@@ -1633,7 +1670,15 @@ def main(argv=None) -> int:
                          help="bluetoothd/searchpartyd/mds enabled "
                               "with Tahoe-inherited Bluetooth kexts "
                               "(default on; --no-services disables)")
+        bpp.add_argument("--exclude-volume-uuid", action="append",
+                         default=[],
+                         help="Tahoe volume UUID to noauto in GG "
+                              "fstab (repeatable; GG Spotlight "
+                              "exclusion, Tahoe side untouched)")
         bpp.add_argument("--backup", default="")
+        bpp.add_argument("--elevate", action="store_true",
+                         help="ask the admin password once "
+                              "(GG Data side needs root)")
         bpp.add_argument("--execute", action="store_true")
         bpp.add_argument("--confirm", action="store_true")
         bpp.set_defaults(fn=cmd_boot_profile)
