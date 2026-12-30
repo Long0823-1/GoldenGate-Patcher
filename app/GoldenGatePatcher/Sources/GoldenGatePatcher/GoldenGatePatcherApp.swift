@@ -116,6 +116,7 @@ struct ContentView: View {
     // panicked before launchd (measured 2026-12-30).
     @State private var gpuAccelerate = false
     @State private var ggSystemDir = "/Volumes/macOS 1"
+    @State private var ggDevice = "disk1s2"
     @State private var ericBt = true
     @State private var ggDataDir = "/Volumes/Golden Gate - Data"
     // Recreate size defaults to the verified 86GB container.
@@ -375,6 +376,18 @@ struct ContentView: View {
                              "--elevate"])
                 }
                 TextField("GG System", text: $ggSystemDir)
+            }
+            HStack {
+                Button("GG snapshot一覧") {
+                    runCore(["gpu-donor", "snapshots",
+                             "--gg-device", ggDevice])
+                }
+                Button("起動snapshotを1つ前に戻す") {
+                    runCore(["gpu-donor", "rollback",
+                             "--gg-device", ggDevice,
+                             "--execute", "--elevate"])
+                }
+                TextField("GG System device", text: $ggDevice)
             }
             .disabled(running)
             HStack {

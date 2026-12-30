@@ -885,6 +885,60 @@ def _gpu_donor_resolve(args):
 def cmd_gpu_donor(args) -> int:
     """gpu-donor plan|stage: CPU/GPU generation -> Tahoe donor."""
     from . import gpu_donor
+    if args.gpu_donor_command in ("snapshots", "rollback"):
+        import subprocess
+        device = getattr(args, "gg_device", "") or ""
+        if not device:
+            print("REFUSED: --gg-device <GG System diskXsY> が必要",
+                  file=sys.stderr)
+            return 2
+        out = subprocess.run(
+            ["diskutil", "apfs", "listSnapshots", device],
+            capture_output=True, text=True)
+        if out.returncode != 0:
+            print(f"REFUSED: listSnapshots失敗: {out.stderr.strip()}",
+                  file=sys.stderr)
+            return 3
+        snaps = gpu_donor.parse_snapshots(out.stdout)
+        for s in snaps:
+            print(f"{s['uuid']} xid={s['xid']}"
+                  f"{' (起動snapshot)' if s['boot'] else ''}")
+        if args.gpu_donor_command == "snapshots":
+            return 0
+        try:
+            target = gpu_donor.rollback_target(
+                snaps, getattr(args, "snapshot", "") or "")
+        except ValueError as exc:
+            print(f"REFUSED: {exc}", file=sys.stderr)
+            return 3
+        print(f"ロールバック先: {target['uuid']} "
+              f"xid={target['xid']}")
+        if not getattr(args, "execute", False):
+            print("Plan only -- nothing was written. "
+                  "--execute でblessする。")
+            return 0
+        import os
+        if getattr(args, "elevate", False) and not (
+                hasattr(os, "geteuid") and os.geteuid() == 0):
+            from . import pipeline as pipeline_mod
+            argv = [sys.executable, "-m", "ggpatcher",
+                    "gpu-donor", "rollback",
+                    "--gg-device", device,
+                    "--snapshot", target["uuid"], "--execute"]
+            print("管理者パスワードを1回だけ求めます "
+                  "(snapshotロールバック)。", flush=True)
+            return subprocess.run(pipeline_mod.elevation_command(
+                argv, os.environ.get("USER", ""))).returncode
+        res = subprocess.run(
+            ["bless", "--mount", f"/dev/{device}",
+             "--snapshot", target["uuid"], "--setBoot"],
+            capture_output=True, text=True)
+        if res.returncode != 0:
+            print(f"REFUSED: bless失敗: {res.stderr.strip()}",
+                  file=sys.stderr)
+            return 3
+        print(f"OK: 起動snapshotを {target['uuid']} へ戻した")
+        return 0
     plan, complete = _gpu_donor_resolve(args)
     if plan is None:
         return 0
@@ -2032,7 +2086,8 @@ def main(argv=None) -> int:
              "generation (plan|stage, SHA256 manifest)")
     gd_sub = gd_top.add_subparsers(dest="gpu_donor_command",
                                    required=True)
-    for name in ("plan", "stage", "install"):
+    for name in ("plan", "stage", "install",
+                 "snapshots", "rollback"):
         gdp = gd_sub.add_parser(name)
         gdp.add_argument("--gpu-donor",
                          choices=("auto", "none"), default="auto")
@@ -2049,6 +2104,13 @@ def main(argv=None) -> int:
         gdp.add_argument("--elevate", action="store_true",
                          help="ask the admin password once "
                               "(GG System write)")
+        gdp.add_argument("--gg-device", default="",
+                         help="GG System device diskXsY "
+                              "(snapshots|rollback)")
+        gdp.add_argument("--snapshot", default="",
+                         help="rollback target snapshot UUID")
+        gdp.add_argument("--execute", action="store_true",
+                         help="rollback: actually bless")
         gdp.set_defaults(fn=cmd_gpu_donor)
 
     c = sub.add_parser("check-upstream",

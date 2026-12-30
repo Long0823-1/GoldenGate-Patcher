@@ -654,3 +654,64 @@ def install_donor_set(staged: Path, gg_system_root: Path) -> list:
     if not lines:
         raise ValueError("組み込むcache抽出バイナリが無い")
     return lines
+
+
+def parse_snapshots(text: str) -> list:
+    """Parse `diskutil apfs listSnapshots` output.
+
+    Returns [{uuid, name, xid, boot}] in listed order. The boot
+    snapshot is the one marked "Will root to (boot from)".
+    """
+    import re
+    snaps = []
+    current = None
+    for line in text.splitlines():
+        m = re.match(r"\s*\+--\s+([0-9A-Fa-f-]{36})\s*$", line)
+        if m:
+            current = {"uuid": m.group(1), "name": "",
+                       "xid": None, "boot": False}
+            snaps.append(current)
+            continue
+        if current is None:
+            continue
+        m = re.match(r"\s*Name:\s+(\S+)", line)
+        if m:
+            current["name"] = m.group(1)
+        m = re.match(r"\s*XID:\s+(\d+)", line)
+        if m:
+            current["xid"] = int(m.group(1))
+            if "Will root to" in line:
+                current["boot"] = True
+    return snaps
+
+
+def rollback_target(snaps: list, wanted: str = "") -> dict:
+    """Pick the snapshot to roll back to.
+
+    Explicit UUID wins (must exist, must not be the boot one).
+    Otherwise the newest non-boot snapshot (highest XID below
+    the boot snapshot) -- i.e. the state before the last bless,
+    which is how a donor install that panics early is undone
+    without touching the assembly snapshot.
+    """
+    if not snaps:
+        raise ValueError("snapshotが無い")
+    boot = [s for s in snaps if s["boot"]]
+    if wanted:
+        for s in snaps:
+            if s["uuid"].lower() == wanted.lower():
+                if s["boot"]:
+                    raise ValueError(
+                        "指定snapshotは現在の起動snapshot")
+                return s
+        raise ValueError(f"snapshotが見つからない: {wanted}")
+    others = [s for s in snaps if not s["boot"]]
+    if not others:
+        raise ValueError("戻せるsnapshotが無い (起動snapshotのみ)")
+    if boot and boot[0]["xid"] is not None:
+        below = [s for s in others
+                 if s["xid"] is not None
+                 and s["xid"] < boot[0]["xid"]]
+        if below:
+            return max(below, key=lambda s: s["xid"])
+    return max(others, key=lambda s: s["xid"] or 0)

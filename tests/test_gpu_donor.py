@@ -312,3 +312,35 @@ class ExtractInstallTest(unittest.TestCase):
                 plan, tahoe, staged, str(tool))
             with self.assertRaises(ValueError):
                 gd.install_donor_set(staged, root / "nope")
+
+
+class SnapshotRollbackTest(unittest.TestCase):
+    TEXT = """Snapshots for disk1s2 (2 found)
+|
++-- 88BB6A93-0720-4284-AA94-BCFFD2E89875
+|   Name:        com.apple.bless.E5D1
+|   XID:         191
+|   Purgeable:   Yes
+|
++-- 1C8B7AAA-95CB-4BA2-9A5B-E6F7EEA8B052
+    Name:        com.apple.bless.0A35
+    XID:         366 (Will root to (boot from) this snapshot)
+    Purgeable:   Yes
+"""
+
+    def test_parse_and_rollback_target(self):
+        from ggpatcher import gpu_donor
+        snaps = gpu_donor.parse_snapshots(self.TEXT)
+        self.assertEqual(len(snaps), 2)
+        self.assertTrue(snaps[1]["boot"])
+        target = gpu_donor.rollback_target(snaps)
+        self.assertEqual(
+            target["uuid"],
+            "88BB6A93-0720-4284-AA94-BCFFD2E89875")
+
+    def test_rollback_refuses_boot_snapshot(self):
+        from ggpatcher import gpu_donor
+        snaps = gpu_donor.parse_snapshots(self.TEXT)
+        with self.assertRaises(ValueError):
+            gpu_donor.rollback_target(
+                snaps, "1C8B7AAA-95CB-4BA2-9A5B-E6F7EEA8B052")
