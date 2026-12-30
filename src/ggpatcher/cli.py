@@ -739,6 +739,97 @@ def cmd_picker(args) -> int:
     return 0
 
 
+def _wifi_alt_resolve(args, tahoe):
+    """(wifi_alt, eric_bt) from CLI choices + Tahoe inference."""
+    from . import wifi_alt as wifi_alt_mod
+    choice = getattr(args, "wifi_alt", "auto") or "auto"
+    wifi_alt = wifi_alt_mod.resolve_wifi_alt(choice, tahoe)
+    eric_bt = getattr(args, "eric_bt", None)
+    if eric_bt is None:
+        eric_bt = wifi_alt != "none"
+    label = {"minhnhan": "minhnhan AirportItlwm Golden Gate"
+             "ビルド 2.7.115 (Darwin 27限定)",
+             "none": "なし"}[wifi_alt]
+    how = "Tahoe構成から推測" if choice == "auto" else "明示指定"
+    print(f"代替Wi-Fi kext: {label} ({how})")
+    print("Eric BlueToolFixup 2.8.1 (macOS 14-27): "
+          + ("あり" if eric_bt else "なし"))
+    return wifi_alt, eric_bt
+
+
+def _wifi_alt_plan_lines(efi, wifi_alt, eric_bt):
+    from . import wifi_alt as wifi_alt_mod
+    lines = []
+    for pin, installed in wifi_alt_mod.install_plan(
+            efi, wifi_alt, eric_bt):
+        lines.append(
+            f"  代替kext: {pin.bundle} {pin.version} "
+            f"({pin.repo} {pin.tag}、SHA256 pin検証) "
+            + ("配置済み" if installed else "取得して配置"))
+    return lines
+
+
+def _wifi_alt_fetch(wifi_alt, eric_bt, cache_dir):
+    """Fetch+verify selected pins before any ESP write."""
+    from . import wifi_alt as wifi_alt_mod
+    fetched = []
+    if wifi_alt == "minhnhan":
+        fetched.append((wifi_alt_mod.WIFI_PIN,
+                        wifi_alt_mod.fetch_pin(
+                            wifi_alt_mod.WIFI_PIN, cache_dir)))
+    if eric_bt:
+        fetched.append((wifi_alt_mod.ERIC_BT_PIN,
+                        wifi_alt_mod.fetch_pin(
+                            wifi_alt_mod.ERIC_BT_PIN, cache_dir)))
+    return fetched
+
+
+def _wifi_alt_install(efi, fetched):
+    """Install fetched kexts, ensuring ESP space first.
+
+    Room on a small ESP comes from removing the gated-off
+    Tahoe-build ForbiddenItlwm copy from the GG tree only
+    (ESP backup already taken by the caller; Tahoe's tree is
+    never touched), then the usual automatic cleanup."""
+    import shutil as _shutil
+    from . import esp as esp_mod, wifi_alt as wifi_alt_mod
+    lines = []
+    todo = [(pin, src) for pin, src in fetched
+            if wifi_alt_mod.installed_version(efi, pin.bundle)
+            != pin.version]
+    if not todo:
+        return lines
+    needed = sum(wifi_alt_mod.bundle_size(src)
+                 for _pin, src in todo)
+    # Replacing an existing bundle frees its current size.
+    for pin, _src in todo:
+        current = (Path(efi) / esp_mod.GG_OC_DIR / "Kexts"
+                   / pin.bundle)
+        if current.is_dir():
+            needed -= wifi_alt_mod.bundle_size(current)
+    if _shutil.disk_usage(efi).free < needed:
+        gated = (Path(efi) / esp_mod.GG_OC_DIR / "Kexts"
+                 / "ForbiddenItlwm.kext")
+        if gated.is_dir():
+            size = wifi_alt_mod.bundle_size(gated)
+            _shutil.rmtree(gated)
+            lines.append(
+                f"ESP空き確保: GG側の無効化済み"
+                f"ForbiddenItlwm.kextを削除 "
+                f"({size / 1048576:.1f}MiB、Tahoe側は無変更、"
+                "ESPバックアップ取得済み)")
+    if _shutil.disk_usage(efi).free < needed:
+        cleanup = esp_mod.ensure_esp_space(efi, needed)
+        lines += [f"ESP: {line}" for line in cleanup.lines()]
+    if _shutil.disk_usage(efi).free < needed:
+        raise OSError(
+            "ESP空き不足: 代替Wi-Fi kextを配置できません "
+            f"(必要 {needed / 1048576:.1f}MiB)")
+    for pin, src in todo:
+        lines.append(wifi_alt_mod.install_kext(efi, pin, src))
+    return lines
+
+
 def cmd_boot_profile(args) -> int:
     """First-boot profile, plan or apply (2026-12-30 全修正).
 
@@ -772,10 +863,14 @@ def cmd_boot_profile(args) -> int:
     else:
         print(f"OCLP Wi-Fi/Bluetoothパッチ: "
               f"{'あり' if oclp else 'なし'} (明示指定)")
+    wifi_alt, eric_bt = _wifi_alt_resolve(args, tahoe)
     gg = plistlib.loads(gg_path.read_bytes())
     gg_new, report = boot_profile.apply_boot_profile(
         gg, tahoe or None, minimal=args.minimal, oclp_wifi_bt=oclp,
-        services=args.services)
+        services=args.services, wifi_alt=wifi_alt,
+        eric_bt=eric_bt)
+    for line in _wifi_alt_plan_lines(efi, wifi_alt, eric_bt):
+        print(line)
     for change in report.changes:
         print(f"  GG config: {change}")
     if not report.changes:
@@ -813,7 +908,9 @@ def cmd_boot_profile(args) -> int:
                 "--backup", args.backup,
                 "--minimal" if args.minimal else "--no-minimal",
                 "--oclp-wifi-bt" if oclp else "--no-oclp-wifi-bt",
-                "--services" if args.services else "--no-services"]
+                "--services" if args.services else "--no-services",
+                "--wifi-alt", wifi_alt,
+                "--eric-bt" if eric_bt else "--no-eric-bt"]
         if args.gg_data_dir:
             argv += ["--gg-data-dir", args.gg_data_dir]
         for uuid in args.exclude_volume_uuid:
@@ -827,6 +924,15 @@ def cmd_boot_profile(args) -> int:
         print("REFUSED: --confirm and --backup <path.tar> are "
               "required to apply.", file=sys.stderr)
         return 2
+    cache_dir = Path(getattr(args, "wifi_cache", "")
+                     or "~/.cache/ggpatcher/wifi-alt") \
+        .expanduser()
+    try:
+        fetched = _wifi_alt_fetch(wifi_alt, eric_bt, cache_dir)
+    except (OSError, ValueError) as exc:
+        print(f"REFUSED: 代替kext取得失敗: {exc}",
+              file=sys.stderr)
+        return 3
     try:
         _backup_esp_tar(efi, Path(args.backup).expanduser())
     except (OSError, FileExistsError) as exc:
@@ -858,6 +964,12 @@ def cmd_boot_profile(args) -> int:
             for bundle, _s, _d, size in excluded:
                 print(f"ESP空き不足のため除外・無効化: {bundle} "
                       f"({size / 1048576:.1f}MiB)")
+    try:
+        for line in _wifi_alt_install(efi, fetched):
+            print(line)
+    except OSError as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
     for change in boot_profile.quiet_intelcommpage(efi):
         print(change)
     if data_root is not None:
@@ -903,11 +1015,17 @@ def cmd_pipeline_boot_profile(args) -> int:
             if tahoe_path.is_file() else {}
         oclp = boot_profile.infer_oclp_wifi_bt(tahoe)
         record["oclp_wifi_bt"] = oclp
+        wifi_alt, eric_bt = _wifi_alt_resolve(args, tahoe)
+        record["wifi_alt"] = wifi_alt
+        record["eric_bt"] = eric_bt
+        fetched = _wifi_alt_fetch(
+            wifi_alt, eric_bt, work / "wifi-alt-cache")
         gg_path = efi / esp_mod.GG_OC_DIR / "config.plist"
         gg = plistlib.loads(gg_path.read_bytes())
         gg_new, report = boot_profile.apply_boot_profile(
             gg, tahoe or None, minimal=True, oclp_wifi_bt=oclp,
-            services=args.services)
+            services=args.services, wifi_alt=wifi_alt,
+            eric_bt=eric_bt)
         record["services"] = args.services
         bt_plan = boot_profile.kext_files_plan(
             efi, gg_new, esp_mod.tahoe_oc_dir(efi))
@@ -935,6 +1053,7 @@ def cmd_pipeline_boot_profile(args) -> int:
                         f"ESP空き不足のため除外・無効化: {bundle} "
                         f"({size / 1048576:.1f}MiB)")
         record["changes"] += report.changes
+        record["changes"] += _wifi_alt_install(efi, fetched)
         record["changes"] += boot_profile.quiet_intelcommpage(efi)
     device = gg_group.device("Data")
     with esp_mod.borrow_volume_mount(device) as mount:
@@ -1516,6 +1635,16 @@ def main(argv=None) -> int:
                     default=True,
                     help="bluetoothd/searchpartyd/mds enabled "
                          "(default on)")
+    bp.add_argument("--wifi-alt",
+                    choices=("auto", "minhnhan", "none"),
+                    default="auto",
+                    help="alternative Intel Wi-Fi kext "
+                         "(default auto from Tahoe)")
+    bp.add_argument("--eric-bt",
+                    action=argparse.BooleanOptionalAction,
+                    default=None,
+                    help="Eric BlueToolFixup (default: on with "
+                         "a Wi-Fi alternative)")
     bp.set_defaults(fn=cmd_pipeline_boot_profile)
 
     rc_top = sub.add_parser(
@@ -1693,6 +1822,23 @@ def main(argv=None) -> int:
                          help="bluetoothd/searchpartyd/mds enabled "
                               "with Tahoe-inherited Bluetooth kexts "
                               "(default on; --no-services disables)")
+        bpp.add_argument("--wifi-alt",
+                         choices=("auto", "minhnhan", "none"),
+                         default="auto",
+                         help="alternative Intel Wi-Fi kext for "
+                              "Golden Gate (default auto: "
+                              "inferred from Tahoe; minhnhan "
+                              "AirportItlwm Golden Gate build, "
+                              "SHA256-pinned)")
+        bpp.add_argument("--eric-bt",
+                         action=argparse.BooleanOptionalAction,
+                         default=None,
+                         help="Eric BlueToolFixup 2.8.1 "
+                              "(macOS 14-27; default: on when "
+                              "a Wi-Fi alternative is selected)")
+        bpp.add_argument("--wifi-cache", default="",
+                         help="download cache for pinned "
+                              "alternative kexts")
         bpp.add_argument("--exclude-volume-uuid", action="append",
                          default=[],
                          help="Tahoe volume UUID to noauto in GG "

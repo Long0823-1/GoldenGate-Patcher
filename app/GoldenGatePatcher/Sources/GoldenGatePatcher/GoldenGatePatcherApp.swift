@@ -100,6 +100,13 @@ struct ContentView: View {
     // bluetoothd/searchpartyd/mds: enabled by default (user
     // decision 2026-12-30), with Tahoe-inherited Bluetooth kexts.
     @State private var servicesEnabled = true
+    // Alternative Intel Wi-Fi for Golden Gate: ForbiddenItlwm
+    // is Tahoe-build-only and OCLP's Wi-Fi patch is Broadcom-
+    // only. Default auto (core infers from Tahoe); minhnhan
+    // AirportItlwm Golden Gate build, SHA256-pinned. Eric
+    // BlueToolFixup (macOS 14-27) replaces stock BlueToolFixup.
+    @State private var wifiAlt = "auto"
+    @State private var ericBt = true
     @State private var ggDataDir = "/Volumes/Golden Gate - Data"
     // Recreate size defaults to the verified 86GB container.
     @State private var recreateSizeGiB = 86
@@ -189,6 +196,8 @@ struct ContentView: View {
             + "ネットワーク/Bluetooth kext有効化、"
             + "OCLP Wi-Fi/Bluetoothパッチ\(oclp)、"
             + "bluetoothd/searchpartyd/mds\(services)、"
+            + "代替Wi-Fi kext(\(wifiAlt))、"
+            + "Eric BlueToolFixup\(ericBt ? "あり" : "なし")、"
             + "printf洪水抑制、Tahoe限定BT/Wi-Fi kextをDarwin25へ限定、skip-hello復元(ユーザ未作成時)、"
             + "Spotlight索引リセットを適用します。"
             + "適用前にESP全体をバックアップします。"
@@ -326,6 +335,16 @@ struct ContentView: View {
                 Toggle("bluetoothd/searchpartyd/mds有効",
                        isOn: $servicesEnabled)
                 TextField("GG Data", text: $ggDataDir)
+            }
+            .disabled(running)
+            HStack {
+                Picker("代替Wi-Fi kext", selection: $wifiAlt) {
+                    Text("自動 (Tahoe構成から推測)").tag("auto")
+                    Text("minhnhan AirportItlwm (GGビルド)")
+                        .tag("minhnhan")
+                    Text("なし").tag("none")
+                }
+                Toggle("Eric BlueToolFixup", isOn: $ericBt)
             }
             .disabled(running)
             HStack {
@@ -550,7 +569,9 @@ struct ContentView: View {
                     oclpWifiBt ? "--oclp-wifi-bt"
                                : "--no-oclp-wifi-bt",
                     servicesEnabled ? "--services"
-                                    : "--no-services"]
+                                    : "--no-services",
+                    "--wifi-alt", wifiAlt,
+                    ericBt ? "--eric-bt" : "--no-eric-bt"]
         if execute {
             let stamp = ISO8601DateFormatter().string(from: Date())
                 .replacingOccurrences(of: ":", with: "")

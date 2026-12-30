@@ -430,7 +430,9 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
                        minimal: bool = True,
                        oclp_wifi_bt: bool = False,
                        services: bool = True,
-                       verbose: bool = True):
+                       verbose: bool = True,
+                       wifi_alt: str = "none",
+                       eric_bt: bool = False):
     """Return (new_config, report). Input is not mutated.
 
     With tahoe_config, Tahoe's identity/quirks/DeviceProperties/
@@ -448,7 +450,21 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
             base = bundle.rsplit("/", 1)[-1]
             want = None
             kind = ""
-            if base in TAHOE_ONLY_KEXTS:
+            if wifi_alt == "minhnhan" \
+                    and base == "AirportItlwm.kext":
+                # Darwin 27 build (wifi_alt.WIFI_PIN); the
+                # Tahoe-build ForbiddenItlwm stays gated off.
+                want = True
+                kind = ("代替Wi-Fi (minhnhan AirportItlwm "
+                        "Golden Gateビルド、Darwin 27限定)")
+                for key, value in (("MinKernel", "27.0.0"),
+                                   ("MaxKernel", "27.99.99")):
+                    if entry.get(key) != value:
+                        entry[key] = value
+                        report.changes.append(
+                            f"kext {key}={value}: {bundle} "
+                            f"({kind})")
+            elif base in TAHOE_ONLY_KEXTS:
                 want = False
                 kind = ("Tahoeビルド限定 (Darwin 27では"
                         "bluetoothd/Wi-Fiを壊すため無効、"
@@ -476,6 +492,36 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
                 report.changes.append(
                     f"kext {'有効化' if want else '無効化'}: "
                     f"{bundle} ({kind})")
+        if wifi_alt == "minhnhan" and not any(
+                e.get("BundlePath", "").rsplit("/", 1)[-1]
+                == "AirportItlwm.kext"
+                for e in new.get("Kernel", {}).get("Add", [])):
+            new.setdefault("Kernel", {}).setdefault(
+                "Add", []).append({
+                    "Arch": "Any",
+                    "BundlePath": "AirportItlwm.kext",
+                    "Comment": "minhnhan AirportItlwm GG 2.7.115",
+                    "Enabled": True,
+                    "ExecutablePath":
+                        "Contents/MacOS/AirportItlwm",
+                    "MaxKernel": "27.99.99",
+                    "MinKernel": "27.0.0",
+                    "PlistPath": "Contents/Info.plist",
+                })
+            report.changes.append(
+                "kext追加: AirportItlwm.kext (代替Wi-Fi "
+                "minhnhan Golden Gateビルド、Darwin 27限定)")
+        if eric_bt:
+            for entry in new.get("Kernel", {}).get("Add", []):
+                if entry.get("BundlePath", "").rsplit(
+                        "/", 1)[-1] == "BlueToolFixup.kext" \
+                        and entry.get("Comment") \
+                        != "Eric-BlueToolFixup 2.8.1":
+                    entry["Comment"] = "Eric-BlueToolFixup 2.8.1"
+                    report.changes.append(
+                        "kext差し替え: BlueToolFixup.kext "
+                        "(Eric版 2.8.1、macOS 14-27、"
+                        "IntelBTPatcher併用禁止)")
         patches = new.setdefault("Kernel", {}).setdefault("Patch", [])
         for comment, identifier, find, replace, label \
                 in PRINTF_PATCHES:

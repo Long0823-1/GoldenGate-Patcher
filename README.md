@@ -179,6 +179,12 @@ python3 -m ggpatcher picker apply --efi-dir /Volumes/EFI/EFI \
     --no-verbose-boot --backup ~/gg-build/backup/esp.tar \
     --execute --confirm                              # 起動確認後に-vを外す
 python3 -m ggpatcher esp-cleanup plan --efi-dir /Volumes/EFI/EFI
+# 代替Wi-Fi: ForbiddenItlwmはTahoeビルド限定、OCLP Wi-Fiパッチは
+# Broadcom向けでIntelに効かない。既定autoはTahoe構成から推測し、
+# Intel Wi-Fi環境ではminhnhan AirportItlwm Golden Gateビルド
+# (SHA256 pin検証) + Eric BlueToolFixup 2.8.1 (macOS 14-27) を配置
+python3 -m ggpatcher boot-profile plan --efi-dir /Volumes/EFI/EFI \
+    --wifi-alt auto            # auto|minhnhan|none、--eric-bt/--no-eric-bt
 python3 -m ggpatcher separate-config plan --efi-dir /Volumes/EFI/EFI
 python3 -m ggpatcher assistant-app plan \
     --data-volume-dir /Volumes/Data                   # GG側/Applicationsへ同梱
