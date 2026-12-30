@@ -181,7 +181,10 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
               commands=[[sys.executable, "-m", "ggpatcher",
                          "pipeline", "stage-kit",
                          "--work", w, "--kit", kit]]),
-        Stage("esp-backup", "ESPバックアップ",
+        # Privileged: the backup dir may be root-owned from the
+        # recreate pre-delete backup (2026-12-30 PermissionError
+        # when dropped to the original user).
+        Stage("esp-backup", "ESPバックアップ", privileged=True,
               marker="backup/esp-backup.tar",
               commands=[[sys.executable, "-m", "ggpatcher",
                          "pipeline", "esp-backup",

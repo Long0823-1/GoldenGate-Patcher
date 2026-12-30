@@ -50,7 +50,8 @@ class StagePlanTest(unittest.TestCase):
              "refind", "build-assemble", "assemble", "picker",
              "boot-profile", "assistant-app"])
         self.assertEqual([s.name for s in stages if s.privileged],
-                         ["kc-link", "gg-config", "refind", "assemble",
+                         ["kc-link", "esp-backup", "gg-config", "refind",
+                          "assemble",
                           "picker", "boot-profile", "assistant-app"])
 
     def test_assemble_names_target_and_never_erases(self):
