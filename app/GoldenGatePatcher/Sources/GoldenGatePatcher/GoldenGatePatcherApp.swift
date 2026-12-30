@@ -1,15 +1,26 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// GoldenGate Patcher: installs macOS 27 (Golden Gate) into a separate
-/// partition beside Tahoe on an Intel PC, or builds a USB installer.
+/// GoldenGate Patcher: installs macOS 27 (Golden Gate) into a
+/// separate partition beside Tahoe on an Intel PC, or builds a
+/// USB installer.
 ///
-/// The app is only a front end. It collects install options, writes them
-/// as JSON, and hands them to the ggpatcher Python core
-/// (`python3 -m ggpatcher install|usb --options <file>`). All checks,
-/// planning and the fail-closed write gate live in the core; the GUI has
-/// no write path of its own, and core output (including refusals) is
-/// shown verbatim.
+/// Wizard UI (user decision 2026-12-30): ようこそ -> 自動検出 ->
+/// 設定 -> 確認 -> 進行状況. Partitions, ESP, kit and work folder
+/// are auto-detected by the core (`ggpatcher autodetect`, the
+/// same detection the CLI uses); nothing needs hand-typed disk
+/// numbers, and anything ambiguous stays unselected with the
+/// reason shown. Manual override lives under 詳細設定.
+///
+/// Design follows the macOS 27 (Liquid Glass) HIG: glass cards
+/// and prominent glass buttons where available (macOS 26+),
+/// material fallback on older systems so the app still runs on
+/// Tahoe, the system it installs from.
+///
+/// The app is only a front end. All checks, planning and the
+/// fail-closed write gate live in the ggpatcher Python core; the
+/// GUI has no write path of its own, and core output (including
+/// refusals) is shown verbatim in the log.
 @main
 struct GoldenGatePatcherApp: App {
     var body: some Scene {
@@ -19,7 +30,7 @@ struct GoldenGatePatcherApp: App {
     }
 }
 
-/// Mirror of ggpatcher.options.Options; keys match the core JSON schema.
+/// Mirror of ggpatcher.options.Options; keys match the core JSON.
 struct InstallOptions: Codable {
     var mode: String = "partition"
     var sizeGiB: Int = 80
@@ -37,11 +48,7 @@ struct InstallOptions: Codable {
     var tahoeContainer: String = ""
     var tahoeContainerGiB: Int = 0
     var tahoeFreeGiB: Int = 0
-    // First Golden Gate boot verbose (-v), default on; turn off
-    // after a confirmed boot and re-apply from the picker section.
     var verboseBoot: Bool = true
-    // Bundle this app into Golden Gate Data /Applications at
-    // first assembly so patch work can be done inside Golden Gate.
     var bundleAssistantApp: Bool = true
     var assistantApp: String = ""
 
@@ -68,61 +75,140 @@ struct InstallOptions: Codable {
     }
 }
 
+/// `ggpatcher autodetect --json` result.
+struct Detection: Decodable {
+    struct Values: Decodable {
+        var container: String?
+        var espDevice: String?
+        var kit: String?
+        var work: String?
+        var wholeDisk: String?
+        var tahoeContainer: String?
+        var tahoeContainerGiB: Int?
+        var tahoeFreeGiB: Int?
+        var efiDir: String?
+        var ggDataDir: String?
+        var ggSystemDir: String?
+        var ggDevice: String?
+        var runningContainer: String?
+        var ggSizeGB: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case container
+            case espDevice = "esp_device"
+            case kit, work
+            case wholeDisk = "whole_disk"
+            case tahoeContainer = "tahoe_container"
+            case tahoeContainerGiB = "tahoe_container_gib"
+            case tahoeFreeGiB = "tahoe_free_gib"
+            case efiDir = "efi_dir"
+            case ggDataDir = "gg_data_dir"
+            case ggSystemDir = "gg_system_dir"
+            case ggDevice = "gg_device"
+            case runningContainer = "running_container"
+            case ggSizeGB = "gg_size_gb"
+        }
+    }
+    var values: Values
+    var problems: [String]
+    var notes: [String]
+    var ok: Bool
+}
+
 let gpuFamilies = ["auto", "intel-ivb", "intel-skl", "intel-kbl",
-                   "intel-cfl", "amd-polaris", "amd-vega", "amd-navi",
-                   "generic-software"]
+                   "intel-cfl", "amd-polaris", "amd-vega",
+                   "amd-navi", "generic-software"]
+
+// MARK: - Liquid Glass styling (macOS 27 HIG, material fallback)
+
+struct GlassCard: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+                .padding(18)
+                .glassEffect(.regular,
+                             in: RoundedRectangle(cornerRadius: 20))
+        } else {
+            content
+                .padding(18)
+                .background(.ultraThinMaterial,
+                            in: RoundedRectangle(cornerRadius: 20))
+                .overlay(RoundedRectangle(cornerRadius: 20)
+                    .strokeBorder(.separator, lineWidth: 1))
+        }
+    }
+}
+
+struct PrimaryButton: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.buttonStyle(.glassProminent)
+                .controlSize(.large)
+        } else {
+            content.buttonStyle(.borderedProminent)
+                .controlSize(.large)
+        }
+    }
+}
+
+struct SecondaryButton: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.buttonStyle(.glass).controlSize(.large)
+        } else {
+            content.buttonStyle(.bordered).controlSize(.large)
+        }
+    }
+}
+
+extension View {
+    func glassCard() -> some View { modifier(GlassCard()) }
+    func primaryButton() -> some View { modifier(PrimaryButton()) }
+    func secondaryButton() -> some View {
+        modifier(SecondaryButton())
+    }
+}
+
+/// One detected-value row: label, value, ok/warning icon.
+struct DetectRow: View {
+    let label: String
+    let value: String
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: value.isEmpty
+                  ? "exclamationmark.triangle.fill"
+                  : "checkmark.circle.fill")
+                .foregroundStyle(value.isEmpty ? .orange : .green)
+            Text(label).frame(width: 170, alignment: .leading)
+            Text(value.isEmpty ? "未選択" : value)
+                .foregroundStyle(value.isEmpty
+                                 ? .secondary : .primary)
+                .textSelection(.enabled)
+            Spacer()
+        }
+    }
+}
 
 struct ContentView: View {
     @State private var options = InstallOptions()
-    @State private var output = "前提チェックを実行してください。"
+    @State private var step = 0
+    @State private var output = ""
     @State private var running = false
+    @State private var detecting = false
+    @State private var detection: Detection?
     @State private var confirmInstall = false
     @State private var confirmUSB = false
+    @State private var confirmRecreate = false
+    @State private var showMaintenance = false
     @State private var pickingKit = false
     @State private var pickingESPDir = false
     @State private var pickingBaseSystem = false
     @State private var stageStates: [String: String] = [:]
     @State private var completion = ""
-    // EFI folder for picker/ESP/GG-OC standard actions. Tahoe
-    // configuration reuse is part of standard GG generation
-    // (gg-config stage); there is no separate import-apply step.
-    @State private var efiDir = "/Volumes/EFI/EFI"
-    @State private var confirmPicker = false
-    @State private var confirmCleanup = false
-    @State private var confirmSeparate = false
-    @State private var confirmRecreate = false
-    @State private var confirmBootProfile = false
-    // OCLP Wi-Fi/Bluetooth patches: selectable per environment.
-    // Default off; the core infers the initial value from the
-    // Tahoe configuration when the toggle is left untouched via
-    // plan. Turning it on keeps Wi-Fi/BT kexts and services.
-    @State private var oclpWifiBt = false
-    // bluetoothd/searchpartyd/mds: enabled by default (user
-    // decision 2026-12-30), with Tahoe-inherited Bluetooth kexts.
-    @State private var servicesEnabled = true
-    // Alternative Intel Wi-Fi for Golden Gate: ForbiddenItlwm
-    // is Tahoe-build-only and OCLP's Wi-Fi patch is Broadcom-
-    // only. Default auto (core infers from Tahoe); minhnhan
-    // AirportItlwm Golden Gate build, SHA256-pinned. Eric
-    // BlueToolFixup (macOS 14-27) replaces stock BlueToolFixup.
-    @State private var wifiAlt = "auto"
-    // Tahoe-donor GPU driver, selected by CPU + GPU generation
-    // (user decision 2026-12-30). Acceleration only when the
-    // donor set incl. Metal driver binary is complete; until
-    // then -igfxvesa software rendering reaches the GUI.
-    @State private var gpuDonor = "auto"
-    // Acceleration is opt-in after a confirmed desktop; the
-    // first boot with the donor driver installed kernel-
-    // panicked before launchd (measured 2026-12-30).
-    @State private var gpuAccelerate = false
-    @State private var ggSystemDir = "/Volumes/macOS 1"
-    @State private var ggDevice = "disk1s2"
-    @State private var ericBt = true
-    @State private var ggDataDir = "/Volumes/Golden Gate - Data"
-    // Recreate size defaults to the verified 86GB container.
     @State private var recreateSizeGiB = 86
 
-    /// Pipeline stages in order; mirrors ggpatcher.pipeline.
+    private let stepTitles = ["ようこそ", "自動検出", "設定",
+                              "確認", "進行状況"]
     private let pipelineStages = [
         ("preflight", "前提チェック"),
         ("fetch-inputs", "入力取得 (SHA256検証)"),
@@ -139,7 +225,6 @@ struct ContentView: View {
         ("boot-profile", "起動プロファイル (管理者)"),
         ("assistant-app", "アシスタントApp同梱 (管理者)"),
     ]
-    /// Recreate runs show their deletion stage first.
     private var displayStages: [(String, String)] {
         stageStates["recreate"] == nil
             ? pipelineStages
@@ -152,321 +237,42 @@ struct ContentView: View {
         }.count
         return Double(done) / Double(displayStages.count)
     }
-
     private var isUSB: Bool { options.mode == "usb" }
-
-    private var installConfirmMessage: String {
-        let mode = options.configMode == "separate"
-            ? "分離。OC-GoldenGate を追加し、Tahoe の EFI/OC は"
-                + " EFI/OC-Tahoe へリネームして EFI/OC を rEFInd"
-                + " シムにする（既定 macOS Tahoe、timeout 5。"
-                + "元の BOOTx64.efi は BOOTx64-OpenCore.efi"
-                + " へ退避、戻せる）"
-            : "マージ。既存configへ統合"
-        return "対象コンテナ: \(options.container)"
-            + "（\(options.partitionName), \(options.sizeGiB) GiB）\n"
-            + "標準動作: 各ピッカーには対応OSだけ表示、GG側OCは"
-            + "Tahoe構成基礎、ESP空きは自動確保（掃除→優先順位で"
-            + "絞り込み、除外は表示）、初回verbose "
-            + (options.verboseBoot ? "ON" : "OFF")
-            + "、アシスタントApp同梱 "
-            + (options.bundleAssistantApp
-               ? "ON（GG側Dataの/Applications）" : "OFF") + "\n"
-            + "ESP: \(options.espDevice)（方式: \(mode)）\n"
-            + "入力取得から組立まで全工程を実行します。"
-            + "管理者パスワードは開始時に1回だけ求められます。\n"
-            + "Tahoe は消えません。書き込みはコアの安全ゲートを"
-            + "通った場合のみ行われます。"
-    }
-
-    private var recreateConfirmMessage: String {
-        let verbose = options.verboseBoot ? "ON" : "OFF"
-        let assistant = options.bundleAssistantApp ? "ON" : "OFF"
-        let parts = [
-            "警告: Golden Gateコンテナ \(options.container) "
-                + "を削除します。Golden Gate側のデータは消えます。",
-            "「\(options.partitionName)」\(recreateSizeGiB)GB "
-                + "として再作成し、既存kitで再組立します"
-                + "（ピッカー絞り込み・初回verbose \(verbose)"
-                + "・ESP空き自動確保・アシスタントApp同梱 "
-                + "\(assistant)）。",
-            "対象は実行直前に名前・store・起動中コンテナで再特定"
-                + "され、一致しなければ停止します。Tahoeは消えません。"
-                + "ESPは削除前にバックアップします。"
-                + "管理者パスワードは開始時に1回だけ求められます。",
-        ]
-        return parts.joined(separator: "\n")
-    }
-
-    private var bootProfileConfirmMessage: String {
-        let oclp = oclpWifiBt ? "あり" : "なし (既定)"
-        let services = servicesEnabled
-            ? "有効 (既定、Bluetooth kextはTahoe構成流用)" : "無効"
-        return "Tahoe同一identity/quirks/boot-args、"
-            + "TahoeドナーGPU driver(CPU/GPU世代で選択:\(gpuDonor)、完全時のみ加速・未完全時は-igfxvesa)、amfi_force_policy除去、"
-            + "ネットワーク/Bluetooth kext有効化、"
-            + "OCLP Wi-Fi/Bluetoothパッチ\(oclp)、"
-            + "bluetoothd/searchpartyd/mds\(services)、"
-            + "代替Wi-Fi kext(\(wifiAlt))、"
-            + "Eric BlueToolFixup\(ericBt ? "あり" : "なし")、"
-            + "printf洪水抑制、VPXFixupはGG側へ入れない(既定除外)、Tahoe限定BT/Wi-Fi kextをDarwin25へ限定、skip-hello復元(ユーザ未作成時)、"
-            + "Spotlight索引リセットを適用します。"
-            + "適用前にESP全体をバックアップします。"
+    /// Step 2 (検出) may proceed when the write targets are known.
+    private var targetsReady: Bool {
+        isUSB ? !options.usbDevice.isEmpty
+              : !options.container.isEmpty
+                && !options.espDevice.isEmpty
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("GoldenGate Patcher").font(.title2).bold()
-            Text("Tahoe とは別パーティションへ Golden Gate をインストールします。Tahoe は消しません。")
-
-            Picker("モード", selection: $options.mode) {
-                Text("このMacへ別パーティション").tag("partition")
-                Text("USBインストーラー作成").tag("usb")
-            }
-            .pickerStyle(.segmented)
-
-            Form {
-                HStack {
-                    Text("パーティションサイズ: \(options.sizeGiB) GiB")
-                    Slider(value: Binding(
-                        get: { Double(options.sizeGiB) },
-                        set: { options.sizeGiB = Int($0) }),
-                        in: 60...200, step: 10)
-                }
-                Picker("config.plist方式", selection: $options.configMode) {
-                    Text("分離 (推奨)").tag("separate")
-                    Text("マージ").tag("merge")
-                }
-                Toggle("初回起動はverbose (-v)（起動確認後に外せます）",
-                       isOn: $options.verboseBoot)
-                Toggle("Golden Gate側にアシスタントAppを同梱"
-                       + "（Dataの/Applications）",
-                       isOn: $options.bundleAssistantApp)
-                Picker("GPUパック", selection: $options.gpuFamily) {
-                    ForEach(gpuFamilies, id: \.self) { family in
-                        Text(family == "auto" ? "自動判定" : family)
-                            .tag(family)
-                    }
-                }
-                TextField("作業フォルダ (空=~/gg-build)", text: $options.work)
-                HStack {
-                    TextField("kit パス", text: $options.kit)
-                    Button("選択…") { pickingKit = true }
-                }
-                if isUSB {
-                    TextField("USBデバイス (例: disk4)",
-                              text: $options.usbDevice)
-                    HStack {
-                        TextField("EFI フォルダ", text: $options.espDir)
-                        Button("選択…") { pickingESPDir = true }
-                    }
-                    HStack {
-                        TextField("BaseSystem.dmg",
-                                  text: $options.basesystem)
-                        Button("選択…") { pickingBaseSystem = true }
-                    }
-                } else {
-                    TextField("パーティション名",
-                              text: $options.partitionName)
-                    TextField("対象コンテナ (例: disk5)",
-                              text: $options.container)
-                    TextField("ESPデバイス (例: disk0s1)",
-                              text: $options.espDevice)
-                    TextField("Tahoeのディスク (例: disk0)",
-                              text: $options.wholeDisk)
-                    TextField("Tahoeコンテナ (例: disk0s2)",
-                              text: $options.tahoeContainer)
-                    HStack {
-                        Text("Tahoeコンテナ容量 GiB")
-                        TextField("0=未測定", value: $options.tahoeContainerGiB,
-                                  format: .number)
-                    }
-                    HStack {
-                        Text("Tahoe空き容量 GiB")
-                        TextField("0=未測定", value: $options.tahoeFreeGiB,
-                                  format: .number)
-                    }
-                }
-            }
-
-            HStack {
-                Button("前提チェック") { runCore(preflightArgs()) }
-                Button("上流チェック") { runCore(["check-upstream"]) }
-                Button("計画を表示") {
-                    runCore([isUSB ? "usb" : "install",
-                             "--options", optionsFile()])
-                }
-                Spacer()
-                if isUSB {
-                    Button("USBインストーラーを作成") { confirmUSB = true }
-                        .disabled(options.usbDevice.isEmpty)
-                } else {
-                    Button("インストール") { confirmInstall = true }
-                        .disabled(options.container.isEmpty)
-                }
-            }
-            .disabled(running)
-
-            Divider()
-            Text("ピッカー・ESP・GG側OC（標準動作）")
-                .font(.headline)
-            Text("各ピッカーには対応OSだけを表示します（他方OS・"
-                 + "Recovery等の補助はスペースキーでも出ません）。"
-                 + "GG側OCはTahoe構成を基礎にGG差分だけ上書きし、"
-                 + "ESP空きは自動確保します（OpenCoreログ・古い"
-                 + "configバックアップ掃除→優先順位 必須>GPU/入力>"
-                 + "音声>Wi-Fi/Bluetooth>その他 で絞り込み、"
-                 + "削除・除外対象は事前に表示。Tahoe起動に必要な"
-                 + "ものは消しません）。verboseは上のトグルで切替"
-                 + "できます（起動確認後にOFFにして再適用）。"
-                 + "Tahoe構成の流用は標準生成に含まれるため、別途の"
-                 + "取り込み適用は不要です。")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                TextField("EFIフォルダ", text: $efiDir)
-            }
-            .disabled(running)
-            HStack {
-                Button("ピッカー/verbose計画") {
-                    runCore(pickerArgs(execute: false))
-                }
-                Button("ピッカー/verboseを適用") {
-                    confirmPicker = true
-                }
-                Button("ESP空きを自動確保（計画）") {
-                    runCore(["esp-cleanup", "plan",
-                             "--efi-dir", efiDir])
-                }
-                Button("ESP掃除を適用") { confirmCleanup = true }
-            }
-            .disabled(running)
-            HStack {
-                Toggle("OCLP Wi-Fi/Bluetoothパッチ",
-                       isOn: $oclpWifiBt)
-                Toggle("bluetoothd/searchpartyd/mds有効",
-                       isOn: $servicesEnabled)
-                TextField("GG Data", text: $ggDataDir)
-            }
-            .disabled(running)
-            HStack {
-                Picker("代替Wi-Fi kext", selection: $wifiAlt) {
-                    Text("自動 (Tahoe構成から推測)").tag("auto")
-                    Text("minhnhan AirportItlwm (GGビルド)")
-                        .tag("minhnhan")
-                    Text("なし").tag("none")
-                }
-                Toggle("Eric BlueToolFixup", isOn: $ericBt)
-                Toggle("GPU加速 (デスクトップ確認後)",
-                       isOn: $gpuAccelerate)
-                Picker("TahoeドナーGPU driver", selection: $gpuDonor) {
-                    Text("自動 (CPU/GPU世代で選択)").tag("auto")
-                    Text("なし (ソフトウェア描画)").tag("none")
-                }
-            }
-            .disabled(running)
-            HStack {
-                Button("GPU driver取得・組み込み計画") {
-                    runCore(["gpu-donor", "plan",
-                             "--gpu-donor", gpuDonor])
-                }
-                Button("GPU driverを取得して組立overlayへ") {
-                    runCore(["gpu-donor", "overlay",
-                             "--gpu-donor", gpuDonor])
-                }
-                TextField("GG System", text: $ggSystemDir)
-            }
-            HStack {
-                Button("GG snapshot一覧") {
-                    runCore(["gpu-donor", "snapshots",
-                             "--gg-device", ggDevice])
-                }
-                Button("起動snapshotを1つ前に戻す") {
-                    runCore(["gpu-donor", "rollback",
-                             "--gg-device", ggDevice,
-                             "--gg-root", ggSystemDir,
-                             "--execute", "--elevate"])
-                }
-                TextField("GG System device", text: $ggDevice)
-            }
-            .disabled(running)
-            HStack {
-                Button("起動プロファイル計画") {
-                    runCore(bootProfileArgs(execute: false))
-                }
-                Button("起動プロファイルを適用") {
-                    confirmBootProfile = true
-                }
-            }
-            .disabled(running)
-            HStack {
-                Button("GG側OC生成計画") {
-                    runCore(separateArgs(execute: false))
-                }
-                Button("GG側OCを生成/更新") { confirmSeparate = true }
-            }
-            .disabled(running)
-
-            Divider()
-            Text("Golden Gate再生成").font(.headline)
-            Text("Golden Gateコンテナを削除し、分かりやすい名前・"
-                 + "指定サイズで再作成して、既存kitで再組立します"
-                 + "（ピッカー絞り込み・初回verbose・ESP空き自動確保・"
-                 + "アシスタントApp同梱まで一連）。対象は名前・store・"
-                 + "起動中コンテナで再特定し、Tahoeのコンテナは"
-                 + "削除しません。まず計画で対象コンテナを確認し、"
-                 + "「対象コンテナ」欄にその番号を入れてください。")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Text("再作成サイズ: \(recreateSizeGiB) GB")
-                Slider(value: Binding(
-                    get: { Double(recreateSizeGiB) },
-                    set: { recreateSizeGiB = Int($0) }),
-                    in: 60...200, step: 1)
-            }
-            .disabled(running)
-            HStack {
-                Button("再生成計画") {
-                    runCore(recreateArgs(execute: false))
-                }
-                Button("Golden Gateを再生成") { confirmRecreate = true }
-                    .disabled(options.container.isEmpty)
-            }
-            .disabled(running)
-
-            if !stageStates.isEmpty {
-                ProgressView(value: pipelineProgress)
-                ForEach(displayStages, id: \.0) { stage in
-                    HStack {
-                        Text(stage.1)
-                        Spacer()
-                        Text(stageStates[stage.0] ?? "pending")
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.caption)
-                }
-            }
-
-            if !completion.isEmpty {
-                Text(completion)
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
+        VStack(spacing: 16) {
+            header
+            stepIndicator
             ScrollView {
-                Text(output).font(.system(.body, design: .monospaced))
+                stepContent
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
             }
+            navigationBar
         }
-        .padding()
-        .frame(minWidth: 640, minHeight: 560)
+        .padding(20)
+        .frame(minWidth: 720, minHeight: 620)
+        .onAppear { detect(force: false) }
+        .sheet(isPresented: $showMaintenance) {
+            MaintenanceView(options: $options, output: $output,
+                            running: $running)
+        }
         .fileImporter(isPresented: $pickingKit,
                       allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result { options.kit = url.path }
+            if case .success(let url) = result {
+                options.kit = url.path
+            }
         }
         .fileImporter(isPresented: $pickingESPDir,
                       allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result { options.espDir = url.path }
+            if case .success(let url) = result {
+                options.espDir = url.path
+            }
         }
         .fileImporter(isPresented: $pickingBaseSystem,
                       allowedContentTypes: [.data]) { result in
@@ -478,27 +284,30 @@ struct ContentView: View {
             "Golden Gate をインストールしますか？",
             isPresented: $confirmInstall) {
             Button("インストール", role: .destructive) {
-                // Full pipeline through the core: fetch -> build ->
-                // KC link -> kit -> ESP backup -> assemble. The core
-                // asks for the admin password once at the start
-                // (macOS system dialog via --elevate); privileged
-                // stages reuse it, ordinary stages run as the user.
-                // Completed stages are skipped, so re-running after
-                // a failure resumes where it stopped.
                 stageStates = [:]
+                step = 4
                 runCore(["pipeline", "run",
                          "--options", optionsFile(),
                          "--execute", "--elevate",
                          "--confirm-container", options.container])
             }
             Button("キャンセル", role: .cancel) {}
-        } message: {
-            Text(installConfirmMessage)
-        }
+        } message: { Text(installConfirmMessage) }
+        .confirmationDialog(
+            "Golden Gateを再生成しますか？",
+            isPresented: $confirmRecreate) {
+            Button("削除して再生成", role: .destructive) {
+                stageStates = [:]
+                step = 4
+                runCore(recreateArgs(execute: true))
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: { Text(recreateConfirmMessage) }
         .confirmationDialog(
             "USBインストーラーを作成しますか？",
             isPresented: $confirmUSB) {
             Button("作成", role: .destructive) {
+                step = 4
                 runCore(["usb", "--options", optionsFile(),
                          "--execute",
                          "--confirm-device", options.usbDevice])
@@ -509,167 +318,474 @@ struct ContentView: View {
                  + "警告: このデバイスの内容は消去されます。"
                  + "デバイス指定は明示必須で、コアが再確認します。")
         }
-        .confirmationDialog(
-            "ピッカー絞り込み/verboseを適用しますか？",
-            isPresented: $confirmPicker) {
-            Button("適用", role: .destructive) {
-                runCore(pickerArgs(execute: true))
+    }
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 34))
+                .foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("GoldenGate Patcher")
+                    .font(.title).bold()
+                Text("Tahoeとは別パーティションへ macOS 27 "
+                     + "(Golden Gate) をインストールします。"
+                     + "Tahoeは消しません。")
+                    .foregroundStyle(.secondary)
             }
-            Button("キャンセル", role: .cancel) {}
-        } message: {
-            Text("TahoeピッカーにはTahoeのみ、Golden Gateピッカー"
-                 + "にはGolden Gateのみ表示します。verbose (-v) は"
-                 + (options.verboseBoot ? "ON" : "OFF")
-                 + "。適用前にESP全体をバックアップします。"
-                 + "Preboot/Recovery側の絞り込みはインストール時の"
-                 + "picker段階で適用されます。")
-        }
-        .confirmationDialog(
-            "ESP掃除を適用しますか？",
-            isPresented: $confirmCleanup) {
-            Button("掃除を適用", role: .destructive) {
-                runCore(["esp-cleanup", "apply",
-                         "--efi-dir", efiDir,
-                         "--execute", "--confirm"])
+            Spacer()
+            Button {
+                showMaintenance = true
+            } label: {
+                Label("メンテナンス", systemImage: "wrench.and.screwdriver")
             }
-            Button("キャンセル", role: .cancel) {}
-        } message: {
-            Text("OpenCoreログ・古いconfigバックアップ（最新は保持）"
-                 + "・GG側の未参照ファイル等を削除します。削除対象は"
-                 + "計画表示で事前に確認できます。Tahoe起動に必要な"
-                 + "ものは消しません。")
+            .secondaryButton()
+            .disabled(running)
         }
-        .confirmationDialog(
-            "最小起動プロファイルを適用しますか？",
-            isPresented: $confirmBootProfile) {
-            Button("適用", role: .destructive) {
-                runCore(bootProfileArgs(execute: true))
+    }
+
+    private var stepIndicator: some View {
+        HStack(spacing: 6) {
+            ForEach(stepTitles.indices, id: \.self) { index in
+                HStack(spacing: 6) {
+                    Image(systemName: index < step
+                          ? "checkmark.circle.fill"
+                          : "\(index + 1).circle\(index == step ? ".fill" : "")")
+                        .foregroundStyle(index <= step
+                                         ? Color.accentColor
+                                         : .secondary)
+                    Text(stepTitles[index])
+                        .fontWeight(index == step ? .bold : .regular)
+                        .foregroundStyle(index == step
+                                         ? .primary : .secondary)
+                }
+                if index < stepTitles.count - 1 {
+                    Rectangle().fill(.separator)
+                        .frame(height: 1).frame(maxWidth: 36)
+                }
             }
-            Button("キャンセル", role: .cancel) {}
-        } message: {
-            Text(bootProfileConfirmMessage)
+            Spacer()
         }
-        .confirmationDialog(
-            "Golden Gateを再生成しますか？",
-            isPresented: $confirmRecreate) {
-            Button("削除して再生成", role: .destructive) {
-                stageStates = [:]
-                runCore(recreateArgs(execute: true))
+        .font(.callout)
+    }
+
+    @ViewBuilder
+    private var stepContent: some View {
+        switch step {
+        case 0: welcomeStep
+        case 1: detectStep
+        case 2: settingsStep
+        case 3: confirmStep
+        default: progressStep
+        }
+    }
+
+    private var welcomeStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("インストール方法を選んでください",
+                      systemImage: "internaldrive")
+                    .font(.headline)
+                Picker("モード", selection: $options.mode) {
+                    Text("このMacへ別パーティション")
+                        .tag("partition")
+                    Text("USBインストーラー作成").tag("usb")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text(isUSB
+                     ? "USBメモリにインストーラーを作ります。"
+                       + "対象デバイスは消去されるため、明示選択が"
+                       + "必要です (自動選択しません)。"
+                     : "Golden Gate専用パーティションへ"
+                       + "インストールし、起動時にTahoeと"
+                       + "Golden Gateを選べるようにします。"
+                       + "パーティションやESPは次の画面で"
+                       + "自動検出します。手入力は不要です。")
+                    .foregroundStyle(.secondary)
             }
-            Button("キャンセル", role: .cancel) {}
-        } message: {
-            Text(recreateConfirmMessage)
-        }
-        .confirmationDialog(
-            "GG側OCを生成/更新しますか？",
-            isPresented: $confirmSeparate) {
-            Button("生成/更新", role: .destructive) {
-                runCore(separateArgs(execute: true))
+            .glassCard()
+            VStack(alignment: .leading, spacing: 8) {
+                Label("標準動作", systemImage: "checkmark.shield")
+                    .font(.headline)
+                Text("・各ピッカーには対応OSだけ表示\n"
+                     + "・Golden Gate側OpenCoreはTahoe構成が基礎\n"
+                     + "・ESP空き容量は自動確保\n"
+                     + "・初回起動はverbose (-v)、確認後に外せます\n"
+                     + "・アシスタントAppをGolden Gate側へ同梱\n"
+                     + "・管理者パスワードは開始時に1回だけ")
+                    .foregroundStyle(.secondary)
             }
-            Button("キャンセル", role: .cancel) {}
-        } message: {
-            Text("Tahoe構成を基礎にGG必須差分だけ上書きします。"
-                 + "ESP空きは自動確保し、優先順位で除外したものは"
-                 + "表示されます。適用前にESP全体をバックアップします。")
+            .glassCard()
         }
+    }
+
+    private var detectStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("自動検出結果",
+                          systemImage: "magnifyingglass")
+                        .font(.headline)
+                    Spacer()
+                    if detecting { ProgressView().controlSize(.small) }
+                    Button("再検出") { detect(force: true) }
+                        .disabled(detecting || running)
+                }
+                Text("読み取りのみで、何も書き込んでいません。"
+                     + "曖昧なものは推測せず未選択にします。")
+                    .font(.callout).foregroundStyle(.secondary)
+                if isUSB {
+                    DetectRow(label: "USBデバイス (明示選択)",
+                              value: options.usbDevice)
+                    TextField("USBデバイス (例: disk4)",
+                              text: $options.usbDevice)
+                        .textFieldStyle(.roundedBorder)
+                    HStack {
+                        TextField("EFIフォルダ", text: $options.espDir)
+                            .textFieldStyle(.roundedBorder)
+                        Button("選択…") { pickingESPDir = true }
+                    }
+                    HStack {
+                        TextField("BaseSystem.dmg",
+                                  text: $options.basesystem)
+                            .textFieldStyle(.roundedBorder)
+                        Button("選択…") { pickingBaseSystem = true }
+                    }
+                } else {
+                    DetectRow(
+                        label: "対象コンテナ (Golden Gate)",
+                        value: options.container)
+                    DetectRow(label: "ESPデバイス",
+                              value: options.espDevice)
+                    DetectRow(label: "kitパス", value: options.kit)
+                    DetectRow(label: "作業フォルダ",
+                              value: options.work)
+                    DetectRow(
+                        label: "起動中Tahoe (対象にしない)",
+                        value: detection?.values.runningContainer
+                            ?? "")
+                }
+                if let detection {
+                    ForEach(detection.notes, id: \.self) { note in
+                        Label(note, systemImage: "info.circle")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(detection.problems, id: \.self) { p in
+                        Label(p, systemImage:
+                                "exclamationmark.triangle")
+                            .font(.callout).foregroundStyle(.orange)
+                    }
+                }
+            }
+            .glassCard()
+            HStack {
+                Button("前提チェック") { runCore(preflightArgs()) }
+                Button("上流チェック") {
+                    runCore(["check-upstream"])
+                }
+                Spacer()
+            }
+            .disabled(running)
+            if !targetsReady {
+                Label("対象が未選択のため次へ進めません。"
+                      + "詳細設定で手入力するか、再検出してください。",
+                      systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+            detailSettings
+        }
+    }
+
+    private var detailSettings: some View {
+        DisclosureGroup("詳細設定 (通常は変更不要)") {
+            Form {
+                HStack {
+                    TextField("kitパス", text: $options.kit)
+                    Button("選択…") { pickingKit = true }
+                }
+                TextField("作業フォルダ (空=~/gg-build)",
+                          text: $options.work)
+                if !isUSB {
+                    TextField("パーティション名",
+                              text: $options.partitionName)
+                    TextField("対象コンテナ (例: disk1)",
+                              text: $options.container)
+                    TextField("ESPデバイス (例: disk0s2)",
+                              text: $options.espDevice)
+                    TextField("Tahoeのディスク (例: disk0)",
+                              text: $options.wholeDisk)
+                    TextField("Tahoeコンテナ (例: disk0s4)",
+                              text: $options.tahoeContainer)
+                    HStack {
+                        Text("Tahoeコンテナ容量 GiB")
+                        TextField("0=未測定",
+                                  value: $options.tahoeContainerGiB,
+                                  format: .number)
+                    }
+                    HStack {
+                        Text("Tahoe空き容量 GiB")
+                        TextField("0=未測定",
+                                  value: $options.tahoeFreeGiB,
+                                  format: .number)
+                    }
+                }
+            }
+            .padding(.top, 8)
+        }
+        .glassCard()
+    }
+
+    private var settingsStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
+                Label("インストール設定", systemImage: "slider.horizontal.3")
+                    .font(.headline)
+                HStack {
+                    Text("パーティションサイズ")
+                    Spacer()
+                    Text("\(options.sizeGiB) GiB").bold()
+                }
+                Slider(value: Binding(
+                    get: { Double(options.sizeGiB) },
+                    set: { options.sizeGiB = Int($0) }),
+                    in: 60...200, step: 10)
+                Picker("config.plist方式",
+                       selection: $options.configMode) {
+                    Text("分離 (推奨)").tag("separate")
+                    Text("マージ").tag("merge")
+                }
+                Picker("GPUパック", selection: $options.gpuFamily) {
+                    ForEach(gpuFamilies, id: \.self) { family in
+                        Text(family == "auto" ? "自動判定" : family)
+                            .tag(family)
+                    }
+                }
+                Toggle("初回起動はverbose (-v)（起動確認後に外せます）",
+                       isOn: $options.verboseBoot)
+                Toggle("Golden Gate側にアシスタントAppを同梱",
+                       isOn: $options.bundleAssistantApp)
+            }
+            .glassCard()
+            if !isUSB {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("既存のGolden Gateを作り直す場合",
+                          systemImage: "arrow.triangle.2.circlepath")
+                        .font(.headline)
+                    Text("Golden Gateコンテナを削除し、指定サイズで"
+                         + "再作成して既存kitで再組立します。"
+                         + "Tahoeは消えません。")
+                        .font(.callout).foregroundStyle(.secondary)
+                    HStack {
+                        Text("再作成サイズ")
+                        Spacer()
+                        Text("\(recreateSizeGiB) GB").bold()
+                    }
+                    Slider(value: Binding(
+                        get: { Double(recreateSizeGiB) },
+                        set: { recreateSizeGiB = Int($0) }),
+                        in: 60...200, step: 1)
+                    HStack {
+                        Button("再生成計画") {
+                            runCore(recreateArgs(execute: false))
+                        }
+                        Button("Golden Gateを再生成") {
+                            confirmRecreate = true
+                        }
+                        .disabled(options.container.isEmpty)
+                    }
+                    .disabled(running)
+                }
+                .glassCard()
+            }
+            logCard
+        }
+    }
+
+    private var confirmStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                Label("この内容で実行します",
+                      systemImage: "list.clipboard")
+                    .font(.headline)
+                if isUSB {
+                    DetectRow(label: "USBデバイス",
+                              value: options.usbDevice)
+                    DetectRow(label: "EFIフォルダ",
+                              value: options.espDir)
+                    DetectRow(label: "BaseSystem.dmg",
+                              value: options.basesystem)
+                    Label("警告: USBデバイスの内容は消去されます。",
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                } else {
+                    DetectRow(label: "対象コンテナ",
+                              value: options.container)
+                    DetectRow(label: "ESPデバイス",
+                              value: options.espDevice)
+                    DetectRow(label: "サイズ",
+                              value: "\(options.sizeGiB) GiB")
+                    DetectRow(label: "config.plist方式",
+                              value: options.configMode == "separate"
+                                  ? "分離 (推奨)" : "マージ")
+                    DetectRow(label: "初回verbose",
+                              value: options.verboseBoot
+                                  ? "ON" : "OFF")
+                    DetectRow(label: "アシスタントApp同梱",
+                              value: options.bundleAssistantApp
+                                  ? "ON" : "OFF")
+                }
+                Text("管理者パスワードは開始時に1回だけ"
+                     + "求められます。書き込みはコアの安全ゲートを"
+                     + "通った場合のみ行われ、対象は実行直前に"
+                     + "再特定されます。")
+                    .font(.callout).foregroundStyle(.secondary)
+                HStack {
+                    Button("計画を表示") {
+                        runCore([isUSB ? "usb" : "install",
+                                 "--options", optionsFile()])
+                    }
+                    .secondaryButton()
+                    Spacer()
+                    if isUSB {
+                        Button("USBインストーラーを作成") {
+                            confirmUSB = true
+                        }
+                        .primaryButton()
+                        .disabled(options.usbDevice.isEmpty)
+                    } else {
+                        Button("インストール開始") {
+                            confirmInstall = true
+                        }
+                        .primaryButton()
+                        .disabled(!targetsReady)
+                    }
+                }
+                .disabled(running)
+            }
+            .glassCard()
+            logCard
+        }
+    }
+
+    private var progressStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                Label(running ? "実行中" : "進行状況",
+                      systemImage: running
+                          ? "hourglass" : "checkmark.circle")
+                    .font(.headline)
+                if !stageStates.isEmpty {
+                    ProgressView(value: pipelineProgress)
+                    ForEach(displayStages, id: \.0) { stage in
+                        HStack {
+                            Image(systemName: stageIcon(stage.0))
+                                .foregroundStyle(
+                                    stageColor(stage.0))
+                            Text(stage.1)
+                            Spacer()
+                            Text(stageStates[stage.0] ?? "pending")
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.callout)
+                    }
+                }
+                if !completion.isEmpty {
+                    Text(completion).font(.headline)
+                }
+            }
+            .glassCard()
+            logCard
+        }
+    }
+
+    private func stageIcon(_ name: String) -> String {
+        switch stageStates[name] {
+        case "done", "skipped": return "checkmark.circle.fill"
+        case "running": return "hourglass.circle.fill"
+        case "failed": return "xmark.circle.fill"
+        default: return "circle"
+        }
+    }
+    private func stageColor(_ name: String) -> Color {
+        switch stageStates[name] {
+        case "done", "skipped": return .green
+        case "running": return .accentColor
+        case "failed": return .red
+        default: return .secondary
+        }
+    }
+
+    private var logCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("ログ", systemImage: "terminal")
+                .font(.headline)
+            ScrollView {
+                Text(output.isEmpty ? "（まだ出力はありません）"
+                                     : output)
+                    .font(.system(.callout, design: .monospaced))
+                    .frame(maxWidth: .infinity,
+                           alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(minHeight: 160, maxHeight: 260)
+        }
+        .glassCard()
+    }
+
+    private var navigationBar: some View {
+        HStack {
+            Button("戻る") { step = max(0, step - 1) }
+                .secondaryButton()
+                .disabled(step == 0 || running)
+            Spacer()
+            if step < 3 {
+                Button("次へ") {
+                    step += 1
+                    if step == 1 { detect(force: false) }
+                }
+                .primaryButton()
+                .disabled(running
+                          || (step == 1 && !targetsReady))
+            }
+        }
+    }
+
+    private var installConfirmMessage: String {
+        let mode = options.configMode == "separate"
+            ? "分離。OC-GoldenGateを追加し、TahoeのEFI/OCは"
+                + "EFI/OC-TahoeへリネームしてEFI/OCをrEFInd"
+                + "シムにする（既定macOS Tahoe、timeout 5。"
+                + "元のBOOTx64.efiは退避し、戻せる）"
+            : "マージ。既存configへ統合"
+        return "対象コンテナ: \(options.container)"
+            + "（\(options.partitionName), "
+            + "\(options.sizeGiB) GiB）\n"
+            + "ESP: \(options.espDevice)（方式: \(mode)）\n"
+            + "入力取得から組立まで全工程を実行します。"
+            + "管理者パスワードは開始時に1回だけ求められます。\n"
+            + "Tahoeは消えません。"
+    }
+
+    private var recreateConfirmMessage: String {
+        "警告: Golden Gateコンテナ \(options.container) "
+            + "を削除します。Golden Gate側のデータは消えます。\n"
+            + "「\(options.partitionName)」\(recreateSizeGiB)GB"
+            + "として再作成し、既存kitで再組立します。\n"
+            + "対象は実行直前に再特定され、一致しなければ"
+            + "停止します。Tahoeは消えません。"
+            + "管理者パスワードは開始時に1回だけ求められます。"
     }
 
     private func recreateArgs(execute: Bool) -> [String] {
         var args = ["recreate", execute ? "run" : "plan",
                     "--options", optionsFile(sizeGiB: recreateSizeGiB)]
         if execute {
-            // One admin authorization at the start; the core
-            // re-identifies the Golden Gate container and refuses
-            // unless it matches this confirmation. Tahoe's
-            // container has no deletion path.
             args += ["--execute", "--elevate",
                      "--confirm-container", options.container]
         }
         return args
-    }
-
-    private func pickerArgs(execute: Bool) -> [String] {
-        var args = ["picker", execute ? "apply" : "plan",
-                    "--efi-dir", efiDir,
-                    options.verboseBoot ? "--verbose-boot"
-                                        : "--no-verbose-boot"]
-        if execute {
-            let stamp = ISO8601DateFormatter().string(from: Date())
-                .replacingOccurrences(of: ":", with: "")
-            args += ["--execute", "--confirm",
-                     "--backup", NSHomeDirectory()
-                        + "/gg-build/backup/esp-before-picker-"
-                        + stamp + ".tar"]
-        }
-        return args
-    }
-
-    private func bootProfileArgs(execute: Bool) -> [String] {
-        var args = ["boot-profile", execute ? "apply" : "plan",
-                    "--efi-dir", efiDir,
-                    "--gg-data-dir", ggDataDir,
-                    oclpWifiBt ? "--oclp-wifi-bt"
-                               : "--no-oclp-wifi-bt",
-                    servicesEnabled ? "--services"
-                                    : "--no-services",
-                    "--wifi-alt", wifiAlt,
-                    ericBt ? "--eric-bt" : "--no-eric-bt",
-                    "--gpu-donor", gpuDonor,
-                    gpuAccelerate ? "--gpu-accelerate"
-                                  : "--no-gpu-accelerate"]
-        if execute {
-            let stamp = ISO8601DateFormatter().string(from: Date())
-                .replacingOccurrences(of: ":", with: "")
-            args += ["--execute", "--confirm", "--elevate",
-                     "--backup", NSHomeDirectory()
-                        + "/gg-build/backup/esp-before-boot-profile-"
-                        + stamp + ".tar"]
-        }
-        return args
-    }
-
-    private func separateArgs(execute: Bool) -> [String] {
-        var args = ["separate-config", execute ? "apply" : "plan",
-                    "--efi-dir", efiDir,
-                    "--gpu-family",
-                    options.gpuFamily == "auto"
-                        ? "generic-software" : options.gpuFamily,
-                    options.verboseBoot ? "--verbose-boot"
-                                        : "--no-verbose-boot"]
-        if execute {
-            let stamp = ISO8601DateFormatter().string(from: Date())
-                .replacingOccurrences(of: ":", with: "")
-            args += ["--execute", "--confirm",
-                     "--backup", NSHomeDirectory()
-                        + "/gg-build/backup/esp-before-separate-"
-                        + stamp + ".tar"]
-        }
-        return args
-    }
-
-    /// Append streamed core output; parse `STAGE <name> <status>`
-    /// progress lines into the stage list / progress bar.
-    private func ingest(_ chunk: String) {
-        output = output.hasPrefix("前提チェック") ? chunk : output + chunk
-        for line in chunk.split(separator: "\n") {
-            let parts = line.split(separator: " ")
-            if parts.count >= 3, parts[0] == "STAGE" {
-                stageStates[String(parts[1])] = String(parts[2])
-            }
-            if line.hasPrefix("OK: Golden Gate assembled into") {
-                completion = String(line)
-                    + (options.configMode == "separate"
-                        ? "\n再起動して、rEFIndメニューで"
-                            + "「Golden Gate」を選択してください"
-                            + "（既定は「macOS Tahoe」、各ピッカーには"
-                            + "対応OSのみ表示、初回verbose）。"
-                            + "Golden Gate起動後はLaunchpad / "
-                            + "「アプリケーション」の"
-                            + "GoldenGatePatcherでパッチ作業ができます。"
-                        : "\n再起動して、OpenCoreピッカーで"
-                            + "「Golden Gate」を選択してください。")
-            }
-        }
     }
 
     private func preflightArgs() -> [String] {
@@ -680,11 +796,9 @@ struct ContentView: View {
         return args
     }
 
-    /// Write the current options as JSON for the core; returns the path.
     private func optionsFile(sizeGiB: Int? = nil) -> String {
         var opts = options
         if let sizeGiB { opts.sizeGiB = sizeGiB }
-        // Bundle this very app into Golden Gate Data /Applications.
         if opts.bundleAssistantApp {
             opts.assistantApp = Bundle.main.bundlePath
         }
@@ -696,17 +810,127 @@ struct ContentView: View {
         return url.path
     }
 
-    /// Run the core, streaming its output into the log view.
-    private func runCore(_ arguments: [String],
-                         then next: (() -> Void)? = nil) {
+    /// Auto-detect partitions/ESP/kit via the core and fill the
+    /// fields. Explicit manual values are kept unless FORCE.
+    private func detect(force: Bool) {
+        guard !detecting else { return }
+        detecting = true
+        runCoreCapture(["autodetect", "--json",
+                        "--work", options.work,
+                        "--partition-name", options.partitionName,
+                        "--size-gib", String(recreateSizeGiB)]) { text in
+            detecting = false
+            guard let data = text.data(using: .utf8),
+                  let found = try? JSONDecoder().decode(
+                      Detection.self, from: data) else {
+                output = "自動検出に失敗しました。\n" + text
+                return
+            }
+            detection = found
+            let v = found.values
+            func fill(_ keyPath: WritableKeyPath<InstallOptions, String>,
+                      _ value: String?) {
+                guard let value, !value.isEmpty else { return }
+                if force || options[keyPath: keyPath].isEmpty {
+                    options[keyPath: keyPath] = value
+                }
+            }
+            fill(\.container, v.container)
+            fill(\.espDevice, v.espDevice)
+            fill(\.kit, v.kit)
+            fill(\.work, v.work)
+            fill(\.tahoeContainer, v.tahoeContainer)
+            if let whole = v.wholeDisk,
+               force || options.wholeDisk == "disk0" {
+                options.wholeDisk = whole
+            }
+            if let gib = v.tahoeContainerGiB,
+               force || options.tahoeContainerGiB == 0 {
+                options.tahoeContainerGiB = gib
+            }
+            if let gib = v.tahoeFreeGiB,
+               force || options.tahoeFreeGiB == 0 {
+                options.tahoeFreeGiB = gib
+            }
+            if let size = v.ggSizeGB, size > 0, !force {
+                recreateSizeGiB = Int(size.rounded())
+            }
+            MaintenanceDefaults.shared.apply(found, force: force)
+        }
+    }
+
+    private func ingest(_ chunk: String) {
+        output += chunk
+        for line in chunk.split(separator: "\n") {
+            let parts = line.split(separator: " ")
+            if parts.count >= 3, parts[0] == "STAGE" {
+                stageStates[String(parts[1])] = String(parts[2])
+            }
+            if line.hasPrefix("OK: Golden Gate assembled into") {
+                completion = String(line)
+                    + "\n再起動して、rEFIndメニューで"
+                    + "「Golden Gate」を選択してください"
+                    + "（既定は「macOS Tahoe」）。"
+            }
+        }
+    }
+
+    /// Run the core, streaming output into the log.
+    private func runCore(_ arguments: [String]) {
         running = true
+        CoreRunner.run(arguments, onChunk: { chunk in
+            DispatchQueue.main.async { ingest(chunk) }
+        }, onDone: { status, _ in
+            DispatchQueue.main.async {
+                output += "$ ggpatcher "
+                    + arguments.joined(separator: " ")
+                    + "\n[rc=\(status)]\n"
+                running = false
+            }
+        })
+    }
+
+    private func runCoreCapture(_ arguments: [String],
+                                then: @escaping (String) -> Void) {
+        CoreRunner.run(arguments, onChunk: { _ in },
+                       onDone: { _, text in
+            DispatchQueue.main.async { then(text) }
+        })
+    }
+}
+
+/// Shared detected defaults for the maintenance sheet.
+final class MaintenanceDefaults: ObservableObject {
+    static let shared = MaintenanceDefaults()
+    @Published var efiDir = "/Volumes/EFI/EFI"
+    @Published var ggDataDir = "/Volumes/Golden Gate - Data"
+    @Published var ggSystemDir = "/Volumes/macOS 1"
+    @Published var ggDevice = "disk1s2"
+    func apply(_ detection: Detection, force: Bool) {
+        let v = detection.values
+        if let value = v.efiDir, !value.isEmpty { efiDir = value }
+        if let value = v.ggDataDir, !value.isEmpty {
+            ggDataDir = value
+        }
+        if let value = v.ggSystemDir, !value.isEmpty {
+            ggSystemDir = value
+        }
+        if let value = v.ggDevice, !value.isEmpty {
+            ggDevice = value
+        }
+    }
+}
+
+/// Runs the bundled ggpatcher core; streams stdout+stderr.
+enum CoreRunner {
+    static func run(_ arguments: [String],
+                    onChunk: @escaping (String) -> Void,
+                    onDone: @escaping (Int32, String) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = ["python3", "-m", "ggpatcher"] + arguments
-            // Prefer the core bundled in the .app (Contents/Resources);
-            // fall back to whatever PYTHONPATH the environment has
-            // (repo checkout during development).
+            process.arguments = ["python3", "-m", "ggpatcher"]
+                + arguments
             if let resources = Bundle.main.resourceURL,
                FileManager.default.fileExists(
                    atPath: resources.appendingPathComponent(
@@ -721,8 +945,6 @@ struct ContentView: View {
             process.standardError = pipe
             var text = ""
             var status: Int32 = -1
-            // Stream output so stage progress and logs appear live
-            // during the multi-hour pipeline.
             let handle = pipe.fileHandleForReading
             let semaphore = DispatchSemaphore(value: 0)
             handle.readabilityHandler = { fileHandle in
@@ -734,7 +956,7 @@ struct ContentView: View {
                 }
                 let chunk = String(data: data, encoding: .utf8) ?? ""
                 text += chunk
-                DispatchQueue.main.async { ingest(chunk) }
+                onChunk(chunk)
             }
             do {
                 try process.run()
@@ -744,18 +966,7 @@ struct ContentView: View {
             } catch {
                 text = "実行できませんでした: \(error)"
             }
-            DispatchQueue.main.async {
-                let entry = "$ ggpatcher "
-                    + arguments.joined(separator: " ")
-                    + "\n[rc=\(status)]\n"
-                if text.isEmpty || output.hasPrefix("前提チェック") {
-                    output = entry + text
-                } else {
-                    output += entry
-                }
-                running = false
-                if status == 0 { next?() }
-            }
+            onDone(status, text)
         }
     }
 }

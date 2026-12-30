@@ -120,36 +120,42 @@ open dist/GoldenGatePatcher.app
 - CI (macOS) でも同じ .app をビルドし、artifact
   `GoldenGatePatcher-app` として配布しています。
 
-### GUI の使い方
+### GUI の使い方 (ウィザード形式)
 
-1. 「前提チェック」で Tahoe / Intel / SIP / AMFI を確認する。
-2. モード (別パーティション / USBインストーラー作成)、サイズ、GPU、
-   config方式 (分離=推奨 / マージ)、kit・ESP・対象コンテナ等を指定する。
-   Tahoe コンテナ容量と空き容量を入れると縮小+追加の計画が表示される
-   (`diskutil apfs list` で測定)。
-3. 「計画を表示」で dry-run 計画と安全ゲートの状態を確認する。
-4. 「インストール」は確認ダイアログ (対象明示) の後、全工程
-   パイプラインを開始する。管理者パスワードは開始時に1回だけ
-   求められる。数時間かかる工程 (入力取得・donor生成) があるため、
-   進捗バーと段階ログで状態を確認できる。失敗したら原因を直して
-   再実行すれば、完了済み段階を飛ばして再開する。
-5. 「上流チェック」で hao-patcher / hao-runtime の更新有無を確認できる。
-6. 「Golden Gate再生成」で GG コンテナを削除し、分かりやすい名前・
-   指定サイズ (既定 86GB) で再作成して既存 kit で再組立できる
-   (ピッカー絞り込み・初回 verbose・ESP 空き自動確保・アシスタント
-   App 同梱まで一連、認可は開始時に1回)。まず「再生成計画」で
-   対象コンテナを確認し、「対象コンテナ」欄へ入れてから実行する。
-   対象は名前・store・起動中コンテナで再特定され、Tahoe の
-   コンテナは削除されない。GG 側データは消える。
-7. Tahoe 構成の流用は標準生成 (`gg-config` 段階) に含まれるため、
-   別途の取り込み適用は不要です。Golden Gate 起動後は同梱された
-   GoldenGatePatcher (Launchpad /「アプリケーション」) から
-   ピッカー/verbose 切替、ESP 調整、GG 側 OC 再生成ができます。
+macOS 27 (Liquid Glass) 基準のデザインで、5ステップの
+ウィザードで進みます: ようこそ → 自動検出 → 設定 → 確認 →
+進行状況。メンテナンス (ピッカー/ESP/起動プロファイル/
+GPUドライバ/snapshot) は右上のボタンから開きます。
+
+1. ようこそ: モード (別パーティション / USBインストーラー作成)
+   を選ぶ。
+2. 自動検出: 対象コンテナ・ESP・kit・作業フォルダ・Tahoe側の
+   容量を自動選択する (読み取りのみ)。手入力は不要で、曖昧な
+   ものは推測せず未選択+理由表示になる。USBデバイスだけは
+   消去対象のため明示選択必須 (自動選択しない)。手入力したい
+   場合は「詳細設定」から上書きできる。「前提チェック」
+   「上流チェック」もここで実行できる。
+3. 設定: サイズ、config方式 (分離=推奨 / マージ)、GPUパック、
+   初回verbose、アシスタントApp同梱を選ぶ。既存Golden Gateの
+   再生成 (削除→再作成→既存kitで再組立、Tahoeは消えない) も
+   ここから実行できる。
+4. 確認: 内容を確認し「計画を表示」で dry-run 計画と安全ゲート
+   を見てから「インストール開始」。管理者パスワードは開始時に
+   1回だけ求められる。
+5. 進行状況: 進捗バーと段階ログが表示され、失敗時は段階名と
+   理由が出て、再実行でその段階から再開する (完了済み段階は
+   スキップ)。
+
+Tahoe構成の流用は標準生成 (`gg-config` 段階) に含まれるため、
+別途の取り込み適用は不要です。Golden Gate起動後は同梱された
+GoldenGatePatcher (Launchpad /「アプリケーション」) から
+ピッカー/verbose切替、ESP調整、GG側OC再生成ができます。
 
 ### コア CLI のみで実行
 
 ```sh
 export PYTHONPATH=src
+python3 -m ggpatcher autodetect                      # 対象/ESP/kit自動検出 (読み取りのみ)
 python3 -m ggpatcher preflight --esp-device disk0s2  # ESP空きも評価
 python3 -m ggpatcher plan --size-gib 80 --container-gib 240 --free-gib 120
 python3 -m ggpatcher install --container disk5 --esp-device disk0s1 \

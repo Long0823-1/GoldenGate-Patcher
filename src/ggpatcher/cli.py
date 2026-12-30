@@ -14,7 +14,8 @@ import shlex
 import sys
 from pathlib import Path
 
-from . import gpu, pipeline, plan as plan_mod, preflight, recreate, upstream
+from . import (autodetect, gpu, pipeline, plan as plan_mod,
+               preflight, recreate, upstream)
 from .options import Options
 
 
@@ -113,9 +114,44 @@ def _render_partition_plan(opts: Options) -> bool:
     return p.ok
 
 
+def _autofill(opts: Options) -> None:
+    """Fill empty partition fields by read-only auto-detection.
+
+    Same detection the GUI uses on launch (user decision
+    2026-12-30: no hand-typed disk numbers). Explicit values win;
+    ambiguous/missing items stay unselected and are shown.
+    """
+    if opts.container and opts.esp_device:
+        return
+    detection = autodetect.collect(
+        work=opts.work, partition_name=opts.partition_name,
+        size_gib=opts.size_gib)
+    filled = autodetect.fill_options(opts, detection)
+    if filled or detection.problems:
+        print(detection.render())
+        if filled:
+            print("自動選択しました: " + ", ".join(filled)
+                  + " (明示指定が優先されます。実行直前に再特定"
+                    "されます)")
+
+
+def cmd_autodetect(args) -> int:
+    """Read-only auto-selection of container/ESP/kit/work."""
+    detection = autodetect.collect(
+        work=args.work, partition_name=args.partition_name,
+        size_gib=args.size_gib)
+    if args.json:
+        print(json.dumps(detection.to_dict(), indent=1,
+                         ensure_ascii=False))
+    else:
+        print(detection.render())
+    return 0 if detection.ok else 1
+
+
 def cmd_install(args) -> int:
     opts = _options_from(args)
     opts.mode = "partition"
+    _autofill(opts)
     problems = opts.validate()
     if problems:
         for problem in problems:
@@ -206,13 +242,24 @@ def cmd_pipeline(args) -> int:
     import os
     opts = _options_from(args)
     opts.mode = "partition"
+    _autofill(opts)
     work = Path(opts.work or "~/gg-build").expanduser()
     if args.pipeline_command == "status":
         return pipeline.run_pipeline(opts, work, execute=False)
     if args.execute and args.elevate:
         argv = [sys.executable, "-m", "ggpatcher", "pipeline", "run",
-                "--options", args.options, "--execute",
+                "--execute",
                 "--confirm-container", args.confirm_container]
+        if args.options:
+            argv += ["--options", args.options]
+        for flag, value in (("--container", opts.container),
+                            ("--esp-device", opts.esp_device),
+                            ("--kit", opts.kit),
+                            ("--work", opts.work),
+                            ("--size-gib", opts.size_gib),
+                            ("--partition-name", opts.partition_name)):
+            if value not in (None, ""):
+                argv += [flag, str(value)]
         handled = pipeline.maybe_elevate(opts, work, argv)
         if handled is not None:
             return handled
@@ -237,6 +284,7 @@ def cmd_recreate(args) -> int:
     opts.mode = "partition"
     if args.size_gib is None and not args.options:
         opts.size_gib = 86
+    _autofill(opts)
     work = Path(opts.work or "~/gg-build").expanduser()
     if args.recreate_command == "plan" or not args.execute:
         return recreate.run_recreate(opts, work, execute=False)
@@ -247,14 +295,15 @@ def cmd_recreate(args) -> int:
                 "--confirm-container", args.confirm_container]
         if args.options:
             argv += ["--options", args.options]
-        for flag, value in (("--size-gib", args.size_gib),
-                            ("--esp-device", args.esp_device),
-                            ("--partition-name", args.partition_name),
-                            ("--kit", args.kit),
-                            ("--work", args.work),
-                            ("--config-mode", args.config_mode),
-                            ("--gpu-family", args.gpu_family),
-                            ("--assistant-app", args.assistant_app)):
+        for flag, value in (("--size-gib", opts.size_gib),
+                            ("--container", opts.container),
+                            ("--esp-device", opts.esp_device),
+                            ("--partition-name", opts.partition_name),
+                            ("--kit", opts.kit),
+                            ("--work", opts.work),
+                            ("--config-mode", opts.config_mode),
+                            ("--gpu-family", opts.gpu_family),
+                            ("--assistant-app", opts.assistant_app)):
             if value not in (None, ""):
                 argv += [flag, str(value)]
         if args.verbose_boot is not None:
@@ -2140,6 +2189,18 @@ def main(argv=None) -> int:
         gdp.add_argument("--execute", action="store_true",
                          help="rollback: actually bless")
         gdp.set_defaults(fn=cmd_gpu_donor)
+
+    ad = sub.add_parser(
+        "autodetect",
+        help="read-only auto-selection of the Golden Gate "
+             "container, ESP, kit and work folder (same detection "
+             "the GUI runs on launch; ambiguous items stay "
+             "unselected, never guessed)")
+    ad.add_argument("--work", default="")
+    ad.add_argument("--partition-name", default="Golden Gate")
+    ad.add_argument("--size-gib", type=int, default=86)
+    ad.add_argument("--json", action="store_true")
+    ad.set_defaults(fn=cmd_autodetect)
 
     c = sub.add_parser("check-upstream",
                        help="compare hao-patcher / hao-runtime HEADs "
