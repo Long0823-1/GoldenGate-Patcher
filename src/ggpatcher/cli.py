@@ -924,13 +924,19 @@ def cmd_gpu_donor(args) -> int:
             argv = [sys.executable, "-m", "ggpatcher",
                     "gpu-donor", "rollback",
                     "--gg-device", device,
+                    "--gg-root", args.gg_root or "",
                     "--snapshot", target["uuid"], "--execute"]
             print("管理者パスワードを1回だけ求めます "
                   "(snapshotロールバック)。", flush=True)
             return subprocess.run(pipeline_mod.elevation_command(
                 argv, os.environ.get("USER", ""))).returncode
+        mount = args.gg_root or ""
+        if not mount:
+            print("REFUSED: --gg-root <GG System mount> が必要",
+                  file=sys.stderr)
+            return 2
         res = subprocess.run(
-            ["bless", "--mount", f"/dev/{device}",
+            ["bless", "--mount", mount,
              "--snapshot", target["uuid"], "--setBoot"],
             capture_output=True, text=True)
         if res.returncode != 0:

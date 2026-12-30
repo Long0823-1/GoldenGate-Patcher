@@ -385,6 +385,7 @@ struct ContentView: View {
                 Button("起動snapshotを1つ前に戻す") {
                     runCore(["gpu-donor", "rollback",
                              "--gg-device", ggDevice,
+                             "--gg-root", ggSystemDir,
                              "--execute", "--elevate"])
                 }
                 TextField("GG System device", text: $ggDevice)
