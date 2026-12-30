@@ -87,11 +87,18 @@ def make_plan(disk: DiskState, size_gib: int, name: str = "Golden Gate") -> Plan
         "Assemble Golden Gate into the new container only "
         "(kit assembly, container-target mode). Tahoe's container, "
         "Preboot and Recovery are never written.",
-        "Merge Golden Gate kexts into the existing OpenCore config with "
-        "MinKernel/MaxKernel gating so Tahoe (Darwin 25) and Golden Gate "
-        "(Darwin 27) each load only their own set; AICPM pair disabled "
-        "and DummyPowerManagement on, per the LSM fixups.",
-        "bless the Golden Gate System snapshot; OpenCore picker then "
-        "offers both Tahoe and Golden Gate.",
+        "Give Golden Gate its own OpenCore (EFI/OC-GoldenGate, slim "
+        "copy of Tahoe's, dedicated config; AICPM pair disabled and "
+        "DummyPowerManagement on, per the LSM fixups). Tahoe's config "
+        "keeps no chainload entry: OpenCore cannot chainload OpenCore "
+        "(Nested ReRun / Already started).",
+        "Install rEFInd 0.14.2 as the boot entry (official "
+        "SourceForge download, SHA256-verified; original "
+        "EFI/BOOT/BOOTx64.efi kept as BOOTx64-OpenCore.efi): "
+        "timeout 5, default 'macOS Tahoe' (/EFI/OC/OpenCore.efi), "
+        "'Golden Gate' (/EFI/OC-GoldenGate/OpenCore.efi), "
+        "scanfor manual.",
+        "bless the Golden Gate System snapshot; the rEFInd menu then "
+        "offers both Tahoe (default) and Golden Gate.",
     ]
     return plan

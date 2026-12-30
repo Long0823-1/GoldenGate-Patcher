@@ -287,46 +287,67 @@ class SeparateConfigTest(unittest.TestCase):
         self.assertNotIn("DummyPowerManagement", gg["Kernel"]["Quirks"])
         self.assertEqual(len(report.disabled_kexts), 2)    # AICPM off
 
-    def test_chainload_entry_idempotent(self):
-        # Entries take device paths; a relative file path returns
-        # straight to the picker (IdeaPad 320, 2026-12-30).
-        dev = esp.chainload_device_path(
-            2, "A602F884-CE3C-4431-BB59-2C712E8074CA",
-            555745280, 103809024)
-        self.assertEqual(
-            dev,
-            r"PciRoot(0x0)/Pci(0x17,0x0)/Sata(0x0,0x0,0x0)"
-            r"/HD(2,GPT,A602F884-CE3C-4431-BB59-2C712E8074CA,"
-            r"0x109000,0x31800)/\EFI\OC-GoldenGate\OpenCore.efi")
-        merged, added = esp.add_chainload_entry(tahoe_config(), dev)
-        self.assertTrue(added)
-        entry = merged["Misc"]["Entries"][0]
-        self.assertEqual(entry["Path"], dev)
-        # No BlessOverride: it shows as a confusing extra "EFI"
-        # picker entry (IdeaPad 320, 2026-12-30).
-        self.assertNotIn(esp.BLESS_OVERRIDE_PATH,
-                         merged["Misc"]["BlessOverride"])
-        self.assertEqual(
-            merged["Misc"]["Boot"]["InstanceIdentifier"], "Tahoe")
-        again, added_again = esp.add_chainload_entry(merged, dev)
-        self.assertFalse(added_again)
-        self.assertEqual(len(again["Misc"]["Entries"]), 1)
-
-    def test_chainload_legacy_relative_entry_rewritten(self):
+    def test_legacy_chainload_entry_removed(self):
+        # OpenCore cannot chainload OpenCore (Nested ReRun / Already
+        # started, IdeaPad 320 2026-12-30); rEFInd is the entry and
+        # Tahoe's config must not offer the dead chainload, in either
+        # the device-path or the older relative form.
         config = tahoe_config()
-        config.setdefault("Misc", {})["Entries"] = [{
-            "Name": "Golden Gate", "Path": esp.CHAINLOAD_PATH,
-            "Enabled": True}]
-        dev = esp.chainload_device_path(2, "GUID", 512, 512)
-        merged, changed = esp.add_chainload_entry(config, dev)
+        config["Misc"] = {
+            "Entries": [
+                {"Name": "Golden Gate",
+                 "Path": r"PciRoot(0x0)/Pci(0x17,0x0)/Sata(0x0,0x0,0x0)"
+                         r"/HD(2,GPT,GUID,0x109000,0x31800)"
+                         r"/\EFI\OC-GoldenGate\OpenCore.efi",
+                 "Enabled": True},
+                {"Name": "Golden Gate (legacy)",
+                 "Path": r"EFI\OC-GoldenGate\OpenCore.efi",
+                 "Enabled": True},
+                {"Name": "Other", "Path": r"\EFI\Other\boot.efi",
+                 "Enabled": True},
+            ],
+            "BlessOverride": [esp.BLESS_OVERRIDE_PATH,
+                              r"\EFI\Other\boot.efi"],
+            "Boot": {"LauncherOption": "Full"},
+        }
+        merged, changed = esp.remove_chainload_entry(config)
         self.assertTrue(changed)
-        self.assertEqual(merged["Misc"]["Entries"][0]["Path"], dev)
+        self.assertEqual([e["Name"] for e in merged["Misc"]["Entries"]],
+                         ["Other"])
+        self.assertEqual(merged["Misc"]["BlessOverride"],
+                         [r"\EFI\Other\boot.efi"])
+        again, changed_again = esp.remove_chainload_entry(merged)
+        self.assertFalse(changed_again)
+        self.assertEqual(again, merged)
+        # Input untouched.
+        self.assertEqual(len(config["Misc"]["Entries"]), 3)
+
+    def test_prepare_tahoe_config_for_refind(self):
+        config = tahoe_config()
+        config["Misc"] = {"Boot": {"LauncherOption": "Full",
+                                   "Timeout": 5}}
+        prepared, changed = esp.prepare_tahoe_config_for_refind(config)
+        self.assertTrue(changed)
+        # Disabled so Tahoe's OpenCore cannot overwrite the rEFInd
+        # BOOTx64.efi; everything else is Tahoe's, untouched.
+        self.assertEqual(prepared["Misc"]["Boot"]["LauncherOption"],
+                         "Disabled")
+        self.assertEqual(prepared["Misc"]["Boot"]["Timeout"], 5)
+        self.assertEqual(prepared["PlatformInfo"],
+                         config["PlatformInfo"])
+        _, changed_again = esp.prepare_tahoe_config_for_refind(prepared)
+        self.assertFalse(changed_again)
 
     def test_gg_config_has_no_chainload_to_itself(self):
-        with_entry, _ = esp.add_chainload_entry(
-            tahoe_config(), esp.chainload_device_path(2, "G", 512, 512))
-        gg, _ = esp.make_golden_gate_config(with_entry, "intel-kbl")
+        config = tahoe_config()
+        config["Misc"] = {"Entries": [{
+            "Name": "Golden Gate",
+            "Path": r"EFI\OC-GoldenGate\OpenCore.efi",
+            "Enabled": True}]}
+        gg, _ = esp.make_golden_gate_config(config, "intel-kbl")
         self.assertEqual(gg["Misc"]["Entries"], [])
+        self.assertEqual(gg["Misc"]["Boot"]["LauncherOption"],
+                         "Disabled")
         # Distinct instance identity from Tahoe's OpenCore.
         self.assertEqual(
             gg["Misc"]["Boot"]["InstanceIdentifier"], "GoldenGate")
@@ -336,33 +357,317 @@ class SeparateConfigTest(unittest.TestCase):
             efi = Path(d) / "EFI"
             (efi / "OC" / "Drivers").mkdir(parents=True)
             (efi / "OC" / "OpenCore.efi").write_bytes(b"oc")
+            config = tahoe_config()
+            config["Misc"] = {
+                "Entries": [{"Name": "Golden Gate",
+                             "Path": r"EFI\OC-GoldenGate\OpenCore.efi",
+                             "Enabled": True}],
+                "BlessOverride": [esp.BLESS_OVERRIDE_PATH],
+                "Boot": {"LauncherOption": "Full"},
+            }
             (efi / "OC" / "config.plist").write_bytes(
-                plistlib.dumps(tahoe_config()))
-            report = esp.install_separate_config(
-                efi, "intel-kbl", 0x5917,
-                esp_device_path=esp.chainload_device_path(
-                    2, "GUID", 512, 512))
+                plistlib.dumps(config))
+            (efi / "BOOT").mkdir()
+            (efi / "BOOT" / "BOOTx64.efi").write_bytes(b"original-boot")
+            report = esp.install_separate_config(efi, "intel-kbl", 0x5917)
             self.assertTrue(report.copied_oc_tree)
-            self.assertTrue(report.chainload_added)
+            self.assertTrue(report.chainload_removed)
+            self.assertTrue(report.tahoe_config_changed)
             self.assertTrue(Path(report.backup).is_dir())
+            # No verified rEFInd binary handed in: plan only, the
+            # boot entry is not touched.
+            self.assertIsNone(report.refind)
+            self.assertEqual(report.refind_plan.version, "0.14.2")
+            self.assertEqual(
+                (efi / "BOOT" / "BOOTx64.efi").read_bytes(),
+                b"original-boot")
+            self.assertFalse((efi / "refind").exists())
             gg = plistlib.loads(
                 (efi / "OC-GoldenGate" / "config.plist").read_bytes())
             self.assertTrue(any(e["BundlePath"] == "HaoExec.kext"
                                 for e in gg["Kernel"]["Add"]))
             tahoe = plistlib.loads((efi / "OC" / "config.plist").read_bytes())
-            # Tahoe config: only the chainload entry was added.
-            self.assertEqual(len(tahoe["Misc"]["Entries"]), 1)
+            # Tahoe config: chainload gone, LauncherOption disabled,
+            # no Golden Gate kexts.
+            self.assertEqual(tahoe["Misc"]["Entries"], [])
+            self.assertEqual(tahoe["Misc"]["BlessOverride"], [])
+            self.assertEqual(tahoe["Misc"]["Boot"]["LauncherOption"],
+                             "Disabled")
             self.assertFalse(any(e["BundlePath"] == "HaoExec.kext"
                                  for e in tahoe["Kernel"]["Add"]))
-            # Re-run: no duplicate entry, tree not recopied.
-            report2 = esp.install_separate_config(
-                efi, "intel-kbl", 0x5917,
-                esp_device_path=esp.chainload_device_path(
-                    2, "GUID", 512, 512))
+            # Re-run: tree not recopied, nothing left to remove.
+            report2 = esp.install_separate_config(efi, "intel-kbl",
+                                                  0x5917)
             self.assertFalse(report2.copied_oc_tree)
-            self.assertFalse(report2.chainload_added)
+            self.assertFalse(report2.chainload_removed)
+            self.assertFalse(report2.tahoe_config_changed)
 
     def test_config_mode_option(self):
         self.assertEqual(Options().config_mode, "separate")
         self.assertEqual(Options(config_mode="merge").validate(), [])
         self.assertTrue(Options(config_mode="bogus").validate())
+
+
+FAKE_REFIND = b"fake-refind-x64-efi" * 100
+
+
+def patched_refind_pins():
+    """Point the pins at FAKE_REFIND so install/fetch can be tested
+    without shipping the real binary in the repo."""
+    import hashlib
+    from unittest import mock
+    return mock.patch.multiple(
+        esp,
+        REFIND_EFI_SHA256=hashlib.sha256(FAKE_REFIND).hexdigest(),
+        REFIND_EFI_SIZE=len(FAKE_REFIND))
+
+
+def fake_efi_tree(d, gg_loader=True, boot=b"original-bootx64"):
+    efi = Path(d) / "EFI"
+    (efi / "OC").mkdir(parents=True)
+    (efi / "OC" / "OpenCore.efi").write_bytes(b"tahoe-oc")
+    config = tahoe_config()
+    config["Misc"] = {
+        "Entries": [{"Name": "Golden Gate",
+                     "Path": r"EFI\OC-GoldenGate\OpenCore.efi",
+                     "Enabled": True}],
+        "Boot": {"LauncherOption": "Full"},
+    }
+    (efi / "OC" / "config.plist").write_bytes(plistlib.dumps(config))
+    if gg_loader:
+        (efi / "OC-GoldenGate").mkdir()
+        (efi / "OC-GoldenGate" / "OpenCore.efi").write_bytes(b"gg-oc")
+    if boot is not None:
+        (efi / "BOOT").mkdir()
+        (efi / "BOOT" / "BOOTx64.efi").write_bytes(boot)
+    return efi
+
+
+class RefindTest(unittest.TestCase):
+    def test_pins_are_the_measured_official_release(self):
+        self.assertEqual(esp.REFIND_VERSION, "0.14.2")
+        self.assertEqual(
+            esp.REFIND_URL,
+            "https://sourceforge.net/projects/refind/files/0.14.2/"
+            "refind-bin-0.14.2.zip/download")
+        self.assertEqual(
+            esp.REFIND_ZIP_SHA256,
+            "410c7828c4fec2f2179bd956073522415831d27c00416381b8f71153"
+            "c190a311")
+        self.assertEqual(
+            esp.REFIND_EFI_SHA256,
+            "eac079520d3d263b652dcc5330182ccaf42a1d47b5540dbfc545f3eb"
+            "145a7e74")
+        self.assertEqual(esp.REFIND_EFI_SIZE, 278328)
+
+    def test_refind_conf_exact(self):
+        conf = esp.refind_conf()
+        self.assertIn("timeout 5\n", conf)
+        self.assertIn('default_selection "macOS Tahoe"\n', conf)
+        self.assertIn("scanfor manual\n", conf)
+        self.assertIn('menuentry "macOS Tahoe" {\n'
+                      "    loader /EFI/OC/OpenCore.efi\n}", conf)
+        self.assertIn('menuentry "Golden Gate" {\n'
+                      "    loader /EFI/OC-GoldenGate/OpenCore.efi\n}",
+                      conf)
+        # Manual only: no auto-scan tokens that would add entries.
+        self.assertNotIn("scanfor internal", conf)
+
+    def test_refind_plan_render(self):
+        text = esp.refind_plan().render()
+        for needle in (esp.REFIND_URL, esp.REFIND_ZIP_SHA256,
+                       esp.REFIND_EFI_SHA256,
+                       "EFI/BOOT/BOOTx64.efi",
+                       "EFI/BOOT/BOOTx64-OpenCore.efi",
+                       "EFI/refind/refind_x64.efi",
+                       "EFI/refind/refind.conf",
+                       "timeout 5", "scanfor manual",
+                       "/EFI/OC/OpenCore.efi",
+                       "/EFI/OC-GoldenGate/OpenCore.efi"):
+            self.assertIn(needle, text)
+
+    def test_install_refind_retreat_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d)
+            report = esp.install_refind(efi, FAKE_REFIND)
+            self.assertTrue(report.installed)
+            self.assertFalse(report.already_installed)
+            self.assertTrue(report.retreated)
+            self.assertTrue(report.tahoe_config_changed)
+            self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
+                             FAKE_REFIND)
+            self.assertEqual(
+                (efi / "BOOT" / "BOOTx64-OpenCore.efi").read_bytes(),
+                b"original-bootx64")
+            self.assertEqual(
+                (efi / "refind" / "refind_x64.efi").read_bytes(),
+                FAKE_REFIND)
+            self.assertEqual(
+                (efi / "refind" / "refind.conf").read_text(),
+                esp.refind_conf())
+            tahoe = plistlib.loads(
+                (efi / "OC" / "config.plist").read_bytes())
+            self.assertEqual(tahoe["Misc"]["Entries"], [])
+            self.assertEqual(tahoe["Misc"]["Boot"]["LauncherOption"],
+                             "Disabled")
+            # Re-run: already installed, retreat preserved.
+            again = esp.install_refind(efi, FAKE_REFIND)
+            self.assertTrue(again.already_installed)
+            self.assertFalse(again.retreated)
+            self.assertFalse(again.tahoe_config_changed)
+            self.assertEqual(
+                (efi / "BOOT" / "BOOTx64-OpenCore.efi").read_bytes(),
+                b"original-bootx64")
+            # Restore puts the original back; a second restore
+            # refuses because BOOTx64.efi is no longer rEFInd.
+            esp.restore_refind_entry(efi)
+            self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
+                             b"original-bootx64")
+            with self.assertRaises(ValueError):
+                esp.restore_refind_entry(efi)
+
+    def test_install_refind_refusals_write_nothing(self):
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            # Unpinned binary: refused before any write.
+            efi = fake_efi_tree(d)
+            with self.assertRaises(ValueError):
+                esp.install_refind(efi, b"not-refind")
+            self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
+                             b"original-bootx64")
+            self.assertFalse((efi / "refind").exists())
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            # Menu loader missing: refuse a dangling entry.
+            efi = fake_efi_tree(d, gg_loader=False)
+            with self.assertRaises(FileNotFoundError):
+                esp.install_refind(efi, FAKE_REFIND)
+            self.assertFalse((efi / "refind").exists())
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            # A differing retreat already present is never overwritten.
+            efi = fake_efi_tree(d)
+            (efi / "BOOT" / "BOOTx64-OpenCore.efi").write_bytes(b"older")
+            with self.assertRaises(FileExistsError):
+                esp.install_refind(efi, FAKE_REFIND)
+            self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
+                             b"original-bootx64")
+            self.assertEqual(
+                (efi / "BOOT" / "BOOTx64-OpenCore.efi").read_bytes(),
+                b"older")
+
+    def test_install_refind_without_existing_bootx64(self):
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d, boot=None)
+            report = esp.install_refind(efi, FAKE_REFIND)
+            self.assertTrue(report.installed)
+            self.assertFalse(report.retreated)
+            self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
+                             FAKE_REFIND)
+            with self.assertRaises(FileNotFoundError):
+                esp.restore_refind_entry(efi)
+
+    def _zip_bytes(self, member_body):
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr(esp.REFIND_EFI_MEMBER, member_body)
+        return buf.getvalue()
+
+    def test_fetch_refind_verifies_and_caches(self):
+        import hashlib
+        import io
+        from unittest import mock
+        zip_data = self._zip_bytes(FAKE_REFIND)
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins(), \
+                mock.patch.object(
+                    esp, "REFIND_ZIP_SHA256",
+                    hashlib.sha256(zip_data).hexdigest()):
+            cache = Path(d) / "refind"
+            seen = []
+
+            def opener(url):
+                seen.append(url)
+                return io.BytesIO(zip_data)
+
+            self.assertEqual(esp.fetch_refind(cache, opener=opener),
+                             FAKE_REFIND)
+            self.assertEqual(seen, [esp.REFIND_URL])
+            self.assertTrue((cache / esp.REFIND_ZIP_NAME).is_file())
+
+            def offline(url):
+                raise OSError("offline")
+
+            # Verified cache is reused without the network.
+            self.assertEqual(esp.fetch_refind(cache, opener=offline),
+                             FAKE_REFIND)
+
+    def test_fetch_refind_mismatch_refused(self):
+        import hashlib
+        import io
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            cache = Path(d) / "refind"
+            # Zip hash mismatch: refused, nothing cached.
+            with self.assertRaises(ValueError):
+                esp.fetch_refind(
+                    cache, opener=lambda url: io.BytesIO(b"garbage"))
+            self.assertFalse((cache / esp.REFIND_ZIP_NAME).exists())
+            # Zip pin matches but the EFI inside does not.
+            zip_data = self._zip_bytes(b"tampered-efi")
+            with mock.patch.object(
+                    esp, "REFIND_ZIP_SHA256",
+                    hashlib.sha256(zip_data).hexdigest()):
+                with self.assertRaises(ValueError):
+                    esp.fetch_refind(
+                        cache,
+                        opener=lambda url: io.BytesIO(zip_data))
+
+    def test_refind_cli_plan_and_dry_run(self):
+        self.assertEqual(main(["refind", "plan"]), 0)
+        with tempfile.TemporaryDirectory() as d:
+            efi = fake_efi_tree(d)
+            self.assertEqual(
+                main(["refind", "install", "--efi-dir", str(efi)]), 0)
+            self.assertEqual((efi / "BOOT" / "BOOTx64.efi").read_bytes(),
+                             b"original-bootx64")   # dry-run
+            self.assertFalse((efi / "refind").exists())
+
+    def test_pipeline_refind_merge_skip_and_backup_gate(self):
+        from types import SimpleNamespace
+        from ggpatcher import cli
+        with tempfile.TemporaryDirectory() as d:
+            work = Path(d)
+            rc = cli.cmd_pipeline_refind(SimpleNamespace(
+                work=str(work), esp_device="disk0s2",
+                config_mode="merge"))
+            self.assertEqual(rc, 0)
+            self.assertTrue(
+                (work / "refind" / "refind-skipped-merge.json").is_file())
+            # Separate mode without an ESP backup refuses (rc=3)
+            # before fetching or writing anything.
+            rc = cli.cmd_pipeline_refind(SimpleNamespace(
+                work=str(work), esp_device="disk0s2",
+                config_mode="separate"))
+            self.assertEqual(rc, 3)
+            self.assertFalse(
+                (work / "refind" / "refind-installed.json").exists())
+
+    def test_pipeline_refind_stage_shape(self):
+        from ggpatcher import pipeline
+        stages = pipeline.stage_plan(
+            Options(container="disk1", esp_device="disk0s2"),
+            Path("/tmp/gg-test"))
+        refind = next(s for s in stages if s.name == "refind")
+        self.assertTrue(refind.privileged)
+        self.assertEqual(refind.marker, "refind/refind-installed.json")
+        flat = refind.commands[0]
+        self.assertIn("refind", flat)
+        self.assertEqual(flat[flat.index("--config-mode") + 1],
+                         "separate")
+        merge_stages = pipeline.stage_plan(
+            Options(container="disk1", esp_device="disk0s2",
+                    config_mode="merge"),
+            Path("/tmp/gg-test"))
+        merge_refind = next(s for s in merge_stages
+                            if s.name == "refind")
+        self.assertEqual(merge_refind.marker,
+                         "refind/refind-skipped-merge.json")

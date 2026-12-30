@@ -128,10 +128,12 @@ def cmd_install(args) -> int:
           f"(partition '{opts.partition_name}', {opts.size_gib}GiB, "
           f"GPU pack: {opts.gpu_family})")
     if opts.config_mode == "separate":
+        from . import esp as esp_mod
         print(f"Existing ESP: {opts.esp_device or '(unspecified)'} "
-              "(backed up; Tahoe config untouched except one chainload "
-              "entry, Golden Gate gets EFI/OC-GoldenGate/ with its own "
-              "config.plist)")
+              "(backed up; Golden Gate gets EFI/OC-GoldenGate/ with "
+              "its own config.plist, Tahoe config gets no chainload "
+              "entry -- OpenCore cannot chainload OpenCore)")
+        print(esp_mod.refind_plan().render())
     else:
         print(f"Existing ESP: {opts.esp_device or '(unspecified)'} "
               "(backed up, then merged; Tahoe keeps booting from it)")
@@ -331,6 +333,102 @@ def cmd_pipeline_build_assemble(args) -> int:
         json.dumps(record, indent=1) + "\n")
     print(f"hao-assemble built from hao-patcher {pin[:12]}: "
           f"{binary} sha256 {record['sha256'][:12]}…")
+    return 0
+
+
+
+def cmd_pipeline_refind(args) -> int:
+    """Install the rEFInd boot entry (separate mode), after ESP backup.
+
+    Fetches rEFInd from the official SourceForge release and
+    verifies both SHA256 pins before any ESP write; the original
+    BOOTx64.efi is kept as BOOTx64-OpenCore.efi. Merge mode has a
+    single OpenCore picker, so it records a skip instead.
+    """
+    from . import esp as esp_mod
+    work = Path(args.work)
+    marker_dir = work / "refind"
+    if args.config_mode != "separate":
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        (marker_dir / "refind-skipped-merge.json").write_text(
+            json.dumps({"config_mode": args.config_mode,
+                        "skipped": "merge mode uses one OpenCore "
+                                   "picker; no rEFInd entry"}) + "\n")
+        print("rEFInd入口: マージ方式のため不要 (OpenCoreピッカーで"
+              "選択)。スキップを記録しました。")
+        return 0
+    if not (work / "backup" / "esp-backup.tar").exists():
+        print("REFUSED: ESPバックアップが無いためrEFInd入口を"
+              "配置しません。", file=sys.stderr)
+        return 3
+    print(esp_mod.refind_plan().render())
+    try:
+        refind_efi = esp_mod.fetch_refind(marker_dir)
+    except (OSError, ValueError) as exc:
+        print(f"REFUSED: rEFInd取得/検証に失敗 ({exc})。"
+              "ESPへは書いていません。", file=sys.stderr)
+        return 3
+    with esp_mod.borrow_esp_mount(args.esp_device) as mount_point:
+        if not mount_point:
+            print(f"REFUSED: ESP {args.esp_device} を確認できません。",
+                  file=sys.stderr)
+            return 3
+        efi = Path(mount_point) / "EFI"
+        try:
+            report = esp_mod.install_refind(efi, refind_efi)
+        except (OSError, ValueError) as exc:
+            print(f"REFUSED: rEFInd配置に失敗 ({exc})。",
+                  file=sys.stderr)
+            return 3
+    record = {
+        "version": esp_mod.REFIND_VERSION,
+        "url": esp_mod.REFIND_URL,
+        "zip_sha256": esp_mod.REFIND_ZIP_SHA256,
+        "efi_sha256": esp_mod.REFIND_EFI_SHA256,
+        "boot_path": "EFI/BOOT/BOOTx64.efi",
+        "retreat_path": f"EFI/BOOT/{esp_mod.BOOT_RETREAT_NAME}",
+        "retreated": report.retreated,
+        "already_installed": report.already_installed,
+        "tahoe_config_changed": report.tahoe_config_changed,
+    }
+    (marker_dir / "refind-installed.json").write_text(
+        json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+    print("rEFInd入口を配置しました: EFI/BOOT/BOOTx64.efi "
+          f"(元のBOOTx64.efiは EFI/BOOT/{esp_mod.BOOT_RETREAT_NAME} "
+          "へ退避、戻せます)。既定は「macOS Tahoe」(timeout 5)。")
+    return 0
+
+
+def cmd_refind(args) -> int:
+    """rEFInd entry plan / install / restore on an EFI tree."""
+    from . import esp as esp_mod
+    if args.refind_command == "plan":
+        print(esp_mod.refind_plan().render())
+        print(esp_mod.refind_conf())
+        print("Plan only -- nothing was written.")
+        return 0
+    efi = Path(args.efi_dir).expanduser()
+    if not args.execute or not args.confirm:
+        print("Dry run. Nothing was written. "
+              "Apply with --execute --confirm.")
+        print(esp_mod.refind_plan().render())
+        return 0
+    try:
+        if args.refind_command == "restore":
+            restored = esp_mod.restore_refind_entry(efi)
+            print(f"元のBOOTx64.efiへ戻しました: {restored} "
+                  "(EFI/refind/ は残置)")
+            return 0
+        cache = Path(args.cache).expanduser() if args.cache \
+            else Path("~/gg-build/refind").expanduser()
+        refind_efi = esp_mod.fetch_refind(cache)
+        report = esp_mod.install_refind(efi, refind_efi)
+    except (OSError, ValueError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
+    print(f"rEFInd {esp_mod.REFIND_VERSION} を配置しました: "
+          f"{report.boot_path} (退避: {report.retreat_path}, "
+          f"conf: {report.conf_path})")
     return 0
 
 
@@ -544,6 +642,15 @@ def main(argv=None) -> int:
     ba = pl_sub.add_parser("build-assemble")
     ba.add_argument("--work", required=True)
     ba.set_defaults(fn=cmd_pipeline_build_assemble)
+    rf = pl_sub.add_parser(
+        "refind",
+        help="install the rEFInd boot entry (separate mode; "
+             "official SourceForge download, SHA256-verified)")
+    rf.add_argument("--work", required=True)
+    rf.add_argument("--esp-device", required=True)
+    rf.add_argument("--config-mode", default="separate",
+                    choices=["separate", "merge"])
+    rf.set_defaults(fn=cmd_pipeline_refind)
 
     it = sub.add_parser(
         "import-tahoe",
@@ -572,6 +679,24 @@ def main(argv=None) -> int:
         ip.add_argument("--execute", action="store_true")
         ip.add_argument("--confirm", action="store_true")
         ip.set_defaults(fn=cmd_import_tahoe)
+
+    rf_top = sub.add_parser(
+        "refind",
+        help="rEFInd boot entry: plan / install / restore "
+             "(separate mode; OpenCore cannot chainload OpenCore)")
+    rf_sub = rf_top.add_subparsers(dest="refind_command",
+                                   required=True)
+    for name in ("plan", "install", "restore"):
+        rp = rf_sub.add_parser(name)
+        rp.add_argument("--efi-dir", default="/Volumes/EFI/EFI",
+                        help="EFI folder containing OC/ and "
+                             "OC-GoldenGate/")
+        rp.add_argument("--cache", default="",
+                        help="rEFInd download cache "
+                             "(default ~/gg-build/refind)")
+        rp.add_argument("--execute", action="store_true")
+        rp.add_argument("--confirm", action="store_true")
+        rp.set_defaults(fn=cmd_refind)
 
     c = sub.add_parser("check-upstream",
                        help="compare hao-patcher / hao-runtime HEADs "

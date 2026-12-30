@@ -240,4 +240,5 @@ class MeasuredIdeaPadTest(unittest.TestCase):
             self.assertFalse((gg / "Tools").exists())
             self.assertFalse(
                 (gg / "Kexts" / "AppleIntelCPUPowerManagement.kext").exists())
-            self.assertTrue(report.chainload_added)
+            self.assertFalse(report.chainload_removed)
+            self.assertIsNone(report.refind)

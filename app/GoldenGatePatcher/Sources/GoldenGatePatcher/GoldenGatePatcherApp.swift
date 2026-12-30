@@ -156,6 +156,8 @@ struct ContentView: View {
         ("kc-link", "Boot KCリンク (管理者)"),
         ("stage-kit", "kit staging"),
         ("esp-backup", "ESPバックアップ"),
+        ("refind", "rEFInd入口配置 (管理者)"),
+        ("build-assemble", "hao-assembleをpinからビルド"),
         ("assemble", "対象コンテナへ組立 (管理者)"),
     ]
     private var pipelineProgress: Double {
@@ -169,7 +171,9 @@ struct ContentView: View {
 
     private var installConfirmMessage: String {
         let mode = options.configMode == "separate"
-            ? "分離。Tahoe側は変更せず OC-GoldenGate を追加"
+            ? "分離。OC-GoldenGate を追加し、入口は rEFInd"
+                + "（既定 macOS Tahoe、timeout 5。元の BOOTx64.efi"
+                + " は BOOTx64-OpenCore.efi へ退避）"
             : "マージ。既存configへ統合"
         return "対象コンテナ: \(options.container)"
             + "（\(options.partitionName), \(options.sizeGiB) GiB）\n"
@@ -511,8 +515,12 @@ struct ContentView: View {
             }
             if line.hasPrefix("OK: Golden Gate assembled into") {
                 completion = String(line)
-                    + "\n再起動して、OpenCoreピッカーで"
-                    + "「Golden Gate」を選択してください。"
+                    + (options.configMode == "separate"
+                        ? "\n再起動して、rEFIndメニューで"
+                            + "「Golden Gate」を選択してください"
+                            + "（既定は「macOS Tahoe」）。"
+                        : "\n再起動して、OpenCoreピッカーで"
+                            + "「Golden Gate」を選択してください。")
             }
         }
     }

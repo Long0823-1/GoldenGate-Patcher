@@ -18,7 +18,7 @@ kext/ブートファイル + OCLP + hao-runtime による ARM 専用プログラ
 |---|---|
 | 前提 OS | **Tahoe (macOS 26) がインストール済み**の Intel PC (Hackintosh) |
 | インストール先 | Tahoe とは**別パーティション** (専用 APFS コンテナ)。Tahoe は消さない |
-| 起動 | 既存 ESP の OpenCore から Tahoe / Golden Gate を選択起動 |
+| 起動 | 既存 ESP の rEFInd 入口から Tahoe (既定) / Golden Gate を選択起動 (分離方式)。OpenCore 同士の chainload は実機で不可 (`Nested ReRun` / `Already started`) |
 | USB 経由 | USB メモリにインストーラ (ESP + Tahoe Recovery + kit) を作り、そこからもインストール可能 |
 | GPU | 実 GPU 対応パックで対応 (下表)。仮想 GPU (reims-vgpu) は使わない |
 | macOS 本体 | 同梱しない。入力は Apple CDN 等から取得し SHA256 検証する |
@@ -48,7 +48,9 @@ kext/ブートファイル + OCLP + hao-runtime による ARM 専用プログラ
   明示+確認ダイアログ必須)、上流チェックが GUI から動きます。
 - GUI の「インストール」は全工程パイプラインを実行します: 前提
   チェック → 入力取得 (SHA256検証) → made-on-mac生成 → payload生成
-  → Boot KCリンク → kit staging → ESPバックアップ → 対象コンテナへ
+  → Boot KCリンク → kit staging → ESPバックアップ → rEFInd入口配置
+  (分離方式。公式 SourceForge から取得し SHA256 検証、元の
+  `BOOTx64.efi` は `BOOTx64-OpenCore.efi` へ退避) → 対象コンテナへ
   組立。**管理者パスワードは開始時に1回だけ** macOS のシステム
   ダイアログで求められます (パスワードはアプリが受け取らず保存も
   しません)。特権段階 (KCリンク・組立) はその認可で実行し、通常
@@ -85,7 +87,7 @@ kext/ブートファイル + OCLP + hao-runtime による ARM 専用プログラ
 |---|---|
 | 前提チェック (Tahoe/Intel/SIP/AMFI) と結果表示 | 実機への Golden Gate インストール完走 |
 | 別パーティション計画の生成・表示 (拒否条件付き) | USB インストーラーからの起動・導入完走 |
-| GPU パック判定、config 分離/マージ生成 (テスト済み) | 実 GPU での Metal 動作 (intel-ivb 以外) |
+| GPU パック判定、config 分離/マージ生成、rEFInd 入口生成・配置・復元 (テスト済み) | 実 GPU での Metal 動作 (intel-ivb 以外) |
 | USB 作成計画の表示 (デバイス明示+確認必須) | GUI での実機インストール完走 (未検証) |
 | 全工程パイプライン (入力取得〜組立、再開付き) | |
 | 上流 (hao-patcher/hao-runtime) 更新チェック | |
@@ -144,6 +146,11 @@ python3 -m ggpatcher pipeline status --options opts.json   # 段階状態
 python3 -m ggpatcher pipeline run --options opts.json \
     --execute --elevate --confirm-container disk1    # 全工程 (認可1回)
 python3 -m ggpatcher check-upstream                  # 上流更新チェック
+python3 -m ggpatcher refind plan                     # rEFInd入口の計画表示
+python3 -m ggpatcher refind install --efi-dir /Volumes/EFI/EFI \
+    --execute --confirm                              # rEFInd入口を配置
+python3 -m ggpatcher refind restore --efi-dir /Volumes/EFI/EFI \
+    --execute --confirm                              # 元のBOOTx64.efiへ戻す
 python3 -m ggpatcher import-tahoe list --efi-dir /Volumes/EFI/EFI
 python3 -m ggpatcher import-tahoe plan --efi-dir /Volumes/EFI/EFI \
     --wifi ForbiddenItlwm.kext                       # サイズ/衝突確認
@@ -177,6 +184,9 @@ GoldenGate Patcher.app (SwiftUI, Tahoe 上で実行)
 - [lythka/hao-runtime](https://github.com/lythka/hao-runtime) — ARM 専用プログラム変換の実体 (x86_64 launch stub + HaoExec kext)。鮮度は kit 組立時に upstream HEAD と照合する
 - [lzhoang2801/OpCore-Simplify](https://github.com/lzhoang2801/OpCore-Simplify) — 実機ハードウェア判定と OpenCore EFI 生成の参考 (iGPU の AAPL,ig-platform-id 等の値はこちらを参照)。ただし本プロジェクトは既存 EFI を作り直さず、Tahoe が起動している既存 config へマージする点が差分
 - OpenCore / OpenCore Legacy Patcher (Dortania)
+- [rEFInd](https://www.rodsbooks.com/refind/) 0.14.2 — 分離方式の起動入口。
+  同梱せず、インストール時に公式 SourceForge から取得して SHA256
+  (zip / `refind_x64.efi`) を検証してから配置する
 
 ## 注意
 

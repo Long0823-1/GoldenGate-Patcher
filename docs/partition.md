@@ -1,7 +1,7 @@
 # 別パーティションへのインストール
 
 要件: Tahoe は消さない。Golden Gate は別パーティションに入れ、
-OpenCore から選択起動できるようにする。
+rEFInd 入口から選択起動できるようにする (分離方式)。
 
 ## レイアウト
 
@@ -47,7 +47,8 @@ Golden Gate と Tahoe で config.plist を分けることはできる。2方式�
 
 | | 分離 (推奨) | マージ |
 |---|---|---|
-| Tahoe 側 | 既存 `EFI/OC/config.plist` は原則無変更。任意で `Misc>Entries` に chainload エントリ1件 (`Path: EFI\OC-GoldenGate\OpenCore.efi`) を足すだけ。UEFI ブートエントリでも代替可 | 既存 config へ Golden Gate 用 kext/プロパティを統合 |
+| Tahoe 側 | 既存 `EFI/OC/config.plist` は原則無変更。chainload エントリは足さない (既存があれば除去)。`LauncherOption` のみ `Disabled` にする (Tahoe の OpenCore が `BOOTx64.efi` を上書きしないため) | 既存 config へ Golden Gate 用 kext/プロパティを統合 |
+| 起動入口 | **rEFInd 0.14.2**。`EFI/BOOT/BOOTx64.efi` = rEFInd、元の `BOOTx64.efi` は `EFI/BOOT/BOOTx64-OpenCore.efi` へ退避 (戻せる)。`EFI/refind/refind_x64.efi` + `refind.conf` (timeout 5、既定 `macOS Tahoe`、`scanfor manual`、表示名 `macOS Tahoe` → `/EFI/OC/OpenCore.efi` / `Golden Gate` → `/EFI/OC-GoldenGate/OpenCore.efi`) | OpenCore ピッカー (1つの config で両 OS) |
 | Golden Gate 側 | `EFI/OC-GoldenGate/` に別 OpenCore 一式 + 専用 config.plist (Tahoe config の複製から生成) | Tahoe と同じ config |
 | kext の切り分け | 不要 (専用 config は Golden Gate でしか起動しない) | `MinKernel=27.0.0` ゲートで Tahoe (Darwin 25) に読ませない |
 | Tahoe 起動への影響 | ほぼ無し。GG 側を壊しても Tahoe はそのまま起動する | GG 用変更が Tahoe の起動経路にも乗る |
@@ -62,3 +63,22 @@ Golden Gate と Tahoe で config.plist を分けることはできる。2方式�
   複製から生成し、シリアル等を変えない。変えると iServices や
   ボリューム所有者から別 Mac に見える。
 - どちらの方式でも、書き込み前に ESP 全体をバックアップする。
+
+## なぜ rEFInd か (chainload 不可の実測)
+
+OpenCore から OpenCore への chainload (`Misc>Entries` のデバイスパス
+エントリ、`BlessOverride`、UEFI ブートエントリ経由のいずれも) は、
+IdeaPad 320 実機で `Nested ReRun not supported` /
+`StartImage failed - Already started` となり起動できない。
+`InstanceIdentifier` を分けても回避できない (2026-12-30 実機確定)。
+そのため分離方式の既定入口は rEFInd とする。rEFInd はインストール時に
+公式 SourceForge
+(`https://sourceforge.net/projects/refind/files/0.14.2/refind-bin-0.14.2.zip/download`)
+から取得し、zip と `refind_x64.efi` の両方の SHA256 を pin と照合して
+からでないと ESP へ書かない (不一致は書き込み前に停止)。生成と配置は
+`src/ggpatcher/esp.py` (`refind_conf` / `refind_plan` / `fetch_refind` /
+`install_refind` / `restore_refind_entry`)、パイプラインでは
+ESP バックアップ直後の `refind` 段階 (管理者) で行う。既定が Tahoe
+なので、組立が失敗しても Tahoe がそのまま起動する。入口を戻す場合は
+`ggpatcher refind restore --efi-dir /Volumes/EFI/EFI --execute --confirm`
+(退避した `BOOTx64-OpenCore.efi` を `BOOTx64.efi` へ戻す)。

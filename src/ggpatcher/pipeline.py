@@ -9,6 +9,10 @@ Stages (in order):
   kc-link        Boot KC link with donor kmutil        [privileged]
   stage-kit      stage the installer kit + declarations
   esp-backup     back up the existing ESP before any write to it
+  refind         install the rEFInd boot entry (separate mode;
+                 fetched from official SourceForge, SHA256-verified,
+                 original BOOTx64.efi kept as BOOTx64-OpenCore.efi)
+                 [privileged]
   build-assemble build hao-assemble from the pinned hao-patcher clone
                  and record its provenance (commit + sha256); a stale
                  binary left in the work dir is never used
@@ -148,6 +152,20 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
               commands=[[sys.executable, "-m", "ggpatcher",
                          "pipeline", "esp-backup",
                          "--work", w, "--esp-device", esp]]),
+        # rEFInd is the separate-mode entry: OpenCore cannot
+        # chainload OpenCore (Nested ReRun / Already started,
+        # 2026-12-30). Installed after the ESP backup and before
+        # assembly; its default is Tahoe, so a later failure still
+        # boots Tahoe. Merge mode has one OpenCore picker and skips
+        # it (marker name differs so a mode switch re-runs it).
+        Stage("refind", "rEFInd入口配置 (SHA256検証)", privileged=True,
+              marker=("refind/refind-installed.json"
+                      if opts.config_mode == "separate"
+                      else "refind/refind-skipped-merge.json"),
+              commands=[[sys.executable, "-m", "ggpatcher",
+                         "pipeline", "refind",
+                         "--work", w, "--esp-device", esp,
+                         "--config-mode", opts.config_mode]]),
         Stage("build-assemble", "hao-assembleをpinからビルド",
               marker="hao-assemble.json",
               commands=[[sys.executable, "-m", "ggpatcher",
@@ -644,11 +662,20 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
             marker.write_text(f"{opts.container}\n")
             print(f"OK: Golden Gate assembled into {opts.container}",
                   flush=True)
-            print("再起動して、OpenCoreピッカーで「Golden Gate」を"
-                  "選択してください。Tahoeはそのまま残っています。",
-                  flush=True)
-    emit("pipeline", "done", "全工程完了。再起動してOpenCoreで"
-                              "Golden Gateを選択してください。")
+            if opts.config_mode == "separate":
+                print("再起動して、rEFIndメニューで「Golden Gate」を"
+                      "選択してください (既定は「macOS Tahoe」、"
+                      "5秒で自動起動)。Tahoeはそのまま残っています。",
+                      flush=True)
+            else:
+                print("再起動して、OpenCoreピッカーで「Golden Gate」を"
+                      "選択してください。Tahoeはそのまま残っています。",
+                      flush=True)
+    emit("pipeline", "done",
+         "全工程完了。再起動して"
+         + ("rEFIndメニュー" if opts.config_mode == "separate"
+            else "OpenCoreピッカー")
+         + "でGolden Gateを選択してください。")
     return 0
 
 

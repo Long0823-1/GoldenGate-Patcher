@@ -46,10 +46,10 @@ class StagePlanTest(unittest.TestCase):
         self.assertEqual(
             [s.name for s in stages],
             ["preflight", "fetch-inputs", "made-on-mac", "payload",
-             "kc-link", "stage-kit", "esp-backup", "build-assemble",
-             "assemble"])
+             "kc-link", "stage-kit", "esp-backup", "refind",
+             "build-assemble", "assemble"])
         self.assertEqual([s.name for s in stages if s.privileged],
-                         ["kc-link", "assemble"])
+                         ["kc-link", "refind", "assemble"])
 
     def test_assemble_names_target_and_never_erases(self):
         stages = pipeline.stage_plan(opts(), Path("/tmp/gg-test"))
@@ -496,7 +496,8 @@ class AssembleRunTest(unittest.TestCase):
                              [work / "logs" / "assemble.log"])
             self.assertIn("OK: Golden Gate assembled into disk3",
                           out.getvalue())
-            self.assertIn("OpenCoreピッカー", out.getvalue())
+            self.assertIn("rEFIndメニュー", out.getvalue())
+            self.assertIn("macOS Tahoe", out.getvalue())
             self.assertTrue((work / "work" / "assemble-complete")
                             .exists())
 

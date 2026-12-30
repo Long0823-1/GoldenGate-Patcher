@@ -12,6 +12,11 @@
   Recovery・起動設定には書かない。
 - **ESP バックアップ**: マージ前に ESP 全体をコピーし、失敗時は
   復元手順を表示する。Tahoe が起動できる状態を常に残す。
+- **rEFInd 入口 (分離方式)**: 公式 SourceForge から取得し、zip と
+  `refind_x64.efi` の SHA256 が pin と一致しない限り ESP へ書かない。
+  元の `EFI/BOOT/BOOTx64.efi` は `BOOTx64-OpenCore.efi` へ退避し
+  (既存の退避を上書きしない)、`ggpatcher refind restore` で戻せる。
+  既定起動は Tahoe (timeout 5)。
 - **セキュリティ緩和の明示**: SIP 部分無効・AMFI 緩和・SSV/Secure Boot
   無効を伴う。失って困るデータを置かない。
 - **秘密情報**: SMBIOS のシリアル等はリポジトリに含めない。
