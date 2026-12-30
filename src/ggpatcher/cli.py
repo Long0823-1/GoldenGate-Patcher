@@ -334,6 +334,92 @@ def cmd_pipeline_build_assemble(args) -> int:
     return 0
 
 
+def cmd_import_tahoe(args) -> int:
+    """Import Tahoe's working kext/ACPI config into OC-GoldenGate.
+
+    list: inventory + Wi-Fi candidates inferred from Tahoe (JSON with
+    --json, for the GUI checklist). plan: sizes/conflicts/ESP fit for
+    a selection. apply: dry-run unless --execute --confirm; backs up
+    the ESP tree (tar, outside the ESP) before copying. Tahoe's OC/
+    is never written.
+    """
+    from . import import_tahoe
+    efi = Path(args.efi_dir).expanduser()
+    if not (efi / "OC" / "config.plist").is_file():
+        print(f"REFUSED: Tahoe OpenCore config not found under {efi}",
+              file=sys.stderr)
+        return 2
+    inv = import_tahoe.inventory(efi)
+    if args.import_command == "list":
+        if args.json:
+            print(json.dumps(inv.to_dict(), indent=1,
+                             ensure_ascii=False))
+            return 0
+        mib = 1024 * 1024
+        print("Kexts (Tahoe config):")
+        for k in inv.kexts:
+            mark = "x" if k.enabled else " "
+            note = k.excluded_reason or (
+                "GG側に既存" if k.in_gg_tree else "")
+            print(f"  [{mark}] {k.bundle} "
+                  f"{k.size_bytes / mib:.1f}MiB "
+                  f"Min={k.min_kernel or '-'} Max={k.max_kernel or '-'}"
+                  f" {note}")
+        print("ACPI (Tahoe config):")
+        for a in inv.acpi:
+            mark = "x" if a.enabled else " "
+            print(f"  [{mark}] {a.path} {a.size_bytes / mib:.2f}MiB"
+                  f"{' GG側に既存' if a.in_gg_tree else ''}")
+        print(f"Wi-Fi推測: {inv.wifi_inferred} ({inv.wifi_reason})")
+        for c in inv.wifi_candidates:
+            print(f"  - {c['label']}: {c['note']} / {c['companion']}"
+                  f"{' [Tahoeに実体あり]' if c['present_in_tahoe'] else ''}")
+        return 0
+
+    def split(value):
+        return [v for v in (value or "").split(",") if v]
+
+    if args.select_kext or args.select_acpi:
+        kexts, acpi = split(args.select_kext), split(args.select_acpi)
+    else:
+        kexts, acpi = import_tahoe.default_selection(inv)
+    wifi = args.wifi or inv.wifi_inferred
+    esp_free = int(args.esp_free_mib * 1024 * 1024)
+    if not esp_free:
+        import shutil
+        esp_free = shutil.disk_usage(efi).free
+    plan = import_tahoe.plan_import(
+        inv, kexts, acpi, wifi, esp_free_bytes=esp_free)
+    print(f"Wi-Fi選択: {wifi} ({inv.wifi_reason})")
+    print(plan.render())
+    if args.import_command == "plan":
+        print("Plan only -- nothing was written.")
+        return 0 if plan.fits and not plan.conflicts else 1
+    if not args.execute:
+        print("Dry run. Nothing was written. "
+              "Apply with --execute --confirm.")
+        return 0 if plan.fits and not plan.conflicts else 1
+    if not args.confirm:
+        print("REFUSED: --confirm is required to apply.",
+              file=sys.stderr)
+        return 2
+    if not args.backup:
+        print("REFUSED: --backup <path.tar> is required (ESP backup "
+              "outside the ESP).", file=sys.stderr)
+        return 2
+    try:
+        result = import_tahoe.apply_import(
+            efi, plan, inv, Path(args.backup).expanduser())
+    except (ValueError, FileExistsError, FileNotFoundError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
+    print(f"ESP backup: {result['backup']}")
+    print(f"copied: {', '.join(result['copied']) or '(none)'}")
+    print("OK: Tahoe configuration imported into OC-GoldenGate. "
+          "Tahoe OC/ untouched.")
+    return 0
+
+
 def cmd_check_upstream(args) -> int:
     statuses = upstream.check_upstream(upstream.load_pins())
     if args.json:
@@ -458,6 +544,34 @@ def main(argv=None) -> int:
     ba = pl_sub.add_parser("build-assemble")
     ba.add_argument("--work", required=True)
     ba.set_defaults(fn=cmd_pipeline_build_assemble)
+
+    it = sub.add_parser(
+        "import-tahoe",
+        help="import Tahoe's working kext/ACPI config into "
+             "OC-GoldenGate (Wi-Fi kext selectable, inferred from "
+             "the Tahoe setup)")
+    it_sub = it.add_subparsers(dest="import_command", required=True)
+    for name in ("list", "plan", "apply"):
+        ip = it_sub.add_parser(name)
+        ip.add_argument("--efi-dir", required=True,
+                        help="EFI folder containing OC/ (Tahoe) and "
+                             "OC-GoldenGate/")
+        ip.add_argument("--json", action="store_true")
+        ip.add_argument("--esp-free-mib", type=float, default=0,
+                        help="measured ESP free space")
+        ip.add_argument("--wifi", default="",
+                        help="Wi-Fi bundle choice or 'none' "
+                             "(default: inferred from Tahoe)")
+        ip.add_argument("--select-kext", default="",
+                        help="comma-separated BundlePaths "
+                             "(default: enabled Tahoe entries)")
+        ip.add_argument("--select-acpi", default="",
+                        help="comma-separated ACPI paths")
+        ip.add_argument("--backup", default="",
+                        help="ESP backup tar path (outside the ESP)")
+        ip.add_argument("--execute", action="store_true")
+        ip.add_argument("--confirm", action="store_true")
+        ip.set_defaults(fn=cmd_import_tahoe)
 
     c = sub.add_parser("check-upstream",
                        help="compare hao-patcher / hao-runtime HEADs "

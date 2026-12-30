@@ -58,6 +58,71 @@ struct InstallOptions: Codable {
     }
 }
 
+/// Mirror of ggpatcher.import_tahoe.Inventory (import-tahoe list --json).
+struct TahoeKext: Codable, Identifiable {
+    var bundle: String
+    var enabled: Bool
+    var minKernel: String
+    var maxKernel: String
+    var sizeBytes: Int
+    var present: Bool
+    var inGgTree: Bool
+    var wifi: Bool
+    var id: String { bundle }
+    enum CodingKeys: String, CodingKey {
+        case bundle, enabled, present, wifi
+        case minKernel = "min_kernel"
+        case maxKernel = "max_kernel"
+        case sizeBytes = "size_bytes"
+        case inGgTree = "in_gg_tree"
+    }
+}
+
+struct TahoeAcpi: Codable, Identifiable {
+    var path: String
+    var enabled: Bool
+    var sizeBytes: Int
+    var present: Bool
+    var inGgTree: Bool
+    var id: String { path }
+    enum CodingKeys: String, CodingKey {
+        case path, enabled, present
+        case sizeBytes = "size_bytes"
+        case inGgTree = "in_gg_tree"
+    }
+}
+
+struct WifiCandidate: Codable, Identifiable {
+    var bundle: String
+    var label: String
+    var note: String
+    var companion: String
+    var presentInTahoe: Bool
+    var enabledInTahoe: Bool
+    var sizeBytes: Int
+    var id: String { bundle }
+    enum CodingKeys: String, CodingKey {
+        case bundle, label, note, companion
+        case presentInTahoe = "present_in_tahoe"
+        case enabledInTahoe = "enabled_in_tahoe"
+        case sizeBytes = "size_bytes"
+    }
+}
+
+struct TahoeInventory: Codable {
+    var kexts: [TahoeKext]
+    var acpi: [TahoeAcpi]
+    var wifiCandidates: [WifiCandidate]
+    var wifiInferred: String
+    var wifiReason: String
+    enum CodingKeys: String, CodingKey {
+        case kexts, acpi
+        case wifiCandidates = "wifi_candidates"
+        case wifiInferred = "wifi_inferred"
+        case wifiReason = "wifi_reason"
+    }
+}
+
 let gpuFamilies = ["auto", "intel-ivb", "intel-skl", "intel-kbl",
                    "intel-cfl", "amd-polaris", "amd-vega", "amd-navi",
                    "generic-software"]
@@ -73,6 +138,14 @@ struct ContentView: View {
     @State private var pickingBaseSystem = false
     @State private var stageStates: [String: String] = [:]
     @State private var completion = ""
+    // Tahoe configuration import (after Golden Gate boots): reuse the
+    // kexts/ACPI that already boot Tahoe, Wi-Fi kext selectable.
+    @State private var importEfiDir = "/Volumes/EFI/EFI"
+    @State private var inventory: TahoeInventory?
+    @State private var selectedKexts: Set<String> = []
+    @State private var selectedAcpi: Set<String> = []
+    @State private var wifiChoice = "none"
+    @State private var confirmImport = false
 
     /// Pipeline stages in order; mirrors ggpatcher.pipeline.
     private let pipelineStages = [
@@ -195,6 +268,69 @@ struct ContentView: View {
             }
             .disabled(running)
 
+            Divider()
+            Text("Tahoe構成の取り込み（Golden Gate起動後）")
+                .font(.headline)
+            Text("Tahoeで実働しているKext/ACPIを OC-GoldenGate へ"
+                 + "コピーします。Tahoe側は変更しません。適用前にESPを"
+                 + "バックアップし、空き不足なら書き込み前に停止します。")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                TextField("EFIフォルダ", text: $importEfiDir)
+                Button("Tahoe構成を読み込む") { loadInventory() }
+            }
+            .disabled(running)
+            if let inv = inventory {
+                Text("Wi-Fi推測: \(inv.wifiInferred)（\(inv.wifiReason)）")
+                    .font(.caption)
+                Picker("Wi-Fi kext", selection: $wifiChoice) {
+                    ForEach(inv.wifiCandidates) { candidate in
+                        Text(candidate.label
+                             + (candidate.presentInTahoe
+                                ? "" : "（Tahoeに無し・要入手）")
+                             + " — " + candidate.note
+                             + (candidate.companion.isEmpty
+                                ? "" : " / " + candidate.companion))
+                            .tag(candidate.bundle)
+                    }
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(inv.kexts.filter { !$0.wifi }) { kext in
+                            Toggle(isOn: binding(for: kext.bundle,
+                                                 in: $selectedKexts)) {
+                                Text("\(kext.bundle) "
+                                     + "\(mib(kext.sizeBytes))"
+                                     + (kext.inGgTree ? " [GG側に既存]" : "")
+                                     + (kext.present ? "" : " [実体なし]"))
+                                    .font(.caption)
+                            }
+                        }
+                        ForEach(inv.acpi) { acpi in
+                            Toggle(isOn: binding(for: acpi.path,
+                                                 in: $selectedAcpi)) {
+                                Text("ACPI \(acpi.path) "
+                                     + "\(mib(acpi.sizeBytes))"
+                                     + (acpi.inGgTree ? " [GG側に既存]" : ""))
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 180)
+                HStack {
+                    Text("選択サイズ合計: \(mib(selectedBytes(inv)))"
+                         + "（Wi-Fi含む、GG側既存は除く）")
+                        .font(.caption)
+                    Spacer()
+                    Button("計画を表示") {
+                        runCore(importArgs(execute: false))
+                    }
+                    Button("取り込みを適用") { confirmImport = true }
+                }
+                .disabled(running)
+            }
+
             if !stageStates.isEmpty {
                 ProgressView(value: pipelineProgress)
                 ForEach(pipelineStages, id: \.0) { stage in
@@ -271,6 +407,91 @@ struct ContentView: View {
                  + "警告: このデバイスの内容は消去されます。"
                  + "デバイス指定は明示必須で、コアが再確認します。")
         }
+        .confirmationDialog(
+            "Tahoe構成を OC-GoldenGate へ取り込みますか？",
+            isPresented: $confirmImport) {
+            Button("取り込みを適用", role: .destructive) {
+                // Same authorization model as install: the core is
+                // the only write path; ESP backup precedes any copy
+                // and Tahoe's OC/ is never written.
+                runCore(importArgs(execute: true))
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("Wi-Fi kext: \(wifiChoice)\n"
+                 + "選択したKext/ACPIをコピーし、GG側configへ"
+                 + "エントリを追加します。適用前にESP全体を"
+                 + "~/gg-build/backup/ へバックアップします。"
+                 + "ESP空き不足・衝突があれば書き込み前に停止します。")
+        }
+    }
+
+    private func mib(_ bytes: Int) -> String {
+        String(format: "%.1fMiB", Double(bytes) / 1048576.0)
+    }
+
+    private func binding(for key: String,
+                         in set: Binding<Set<String>>) -> Binding<Bool> {
+        Binding(get: { set.wrappedValue.contains(key) },
+                set: { on in
+                    if on { set.wrappedValue.insert(key) }
+                    else { set.wrappedValue.remove(key) }
+                })
+    }
+
+    private func selectedBytes(_ inv: TahoeInventory) -> Int {
+        var total = inv.kexts
+            .filter { selectedKexts.contains($0.bundle) && !$0.inGgTree }
+            .reduce(0) { $0 + $1.sizeBytes }
+        total += inv.acpi
+            .filter { selectedAcpi.contains($0.path) && !$0.inGgTree }
+            .reduce(0) { $0 + $1.sizeBytes }
+        if let wifi = inv.wifiCandidates.first(
+            where: { $0.bundle == wifiChoice }) {
+            total += wifi.sizeBytes
+        }
+        return total
+    }
+
+    private func importArgs(execute: Bool) -> [String] {
+        var args = ["import-tahoe", execute ? "apply" : "plan",
+                    "--efi-dir", importEfiDir,
+                    "--wifi", wifiChoice,
+                    "--select-kext",
+                    selectedKexts.sorted().joined(separator: ","),
+                    "--select-acpi",
+                    selectedAcpi.sorted().joined(separator: ",")]
+        if execute {
+            let stamp = ISO8601DateFormatter().string(from: Date())
+                .replacingOccurrences(of: ":", with: "")
+            args += ["--execute", "--confirm",
+                     "--backup", NSHomeDirectory()
+                        + "/gg-build/backup/esp-before-import-"
+                        + stamp + ".tar"]
+        }
+        return args
+    }
+
+    /// Load the Tahoe inventory through the core (read-only) and
+    /// pre-select what Tahoe has enabled.
+    private func loadInventory() {
+        runCoreCapture(["import-tahoe", "list", "--json",
+                        "--efi-dir", importEfiDir]) { text in
+            guard let data = text.data(using: .utf8),
+                  let inv = try? JSONDecoder().decode(
+                      TahoeInventory.self, from: data) else {
+                output = "Tahoe構成を読み込めませんでした:\n" + text
+                return
+            }
+            inventory = inv
+            selectedKexts = Set(inv.kexts
+                .filter { $0.enabled && !$0.wifi }
+                .map(\.bundle))
+            selectedAcpi = Set(inv.acpi.filter(\.enabled).map(\.path))
+            wifiChoice = inv.wifiInferred
+            output = "Tahoe構成を読み込みました。Wi-Fi推測: "
+                + "\(inv.wifiInferred)（\(inv.wifiReason)）"
+        }
     }
 
     /// Append streamed core output; parse `STAGE <name> <status>`
@@ -306,6 +527,44 @@ struct ContentView: View {
             try? data.write(to: url)
         }
         return url.path
+    }
+
+    /// Run the core and hand its whole stdout to a handler (JSON
+    /// inventory load); output is not streamed into the log view.
+    private func runCoreCapture(_ arguments: [String],
+                                handler: @escaping (String) -> Void) {
+        running = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["python3", "-m", "ggpatcher"] + arguments
+            if let resources = Bundle.main.resourceURL,
+               FileManager.default.fileExists(
+                   atPath: resources.appendingPathComponent(
+                       "ggpatcher/__main__.py").path) {
+                var env = ProcessInfo.processInfo.environment
+                env["PYTHONPATH"] = resources.path
+                process.environment = env
+                process.currentDirectoryURL = resources
+            }
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            var text = ""
+            do {
+                try process.run()
+                let data = pipe.fileHandleForReading
+                    .readDataToEndOfFile()
+                process.waitUntilExit()
+                text = String(data: data, encoding: .utf8) ?? ""
+            } catch {
+                text = "実行できませんでした: \(error)"
+            }
+            DispatchQueue.main.async {
+                running = false
+                handler(text)
+            }
+        }
     }
 
     private func runCore(_ arguments: [String],

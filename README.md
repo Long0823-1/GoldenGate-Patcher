@@ -118,6 +118,13 @@ open dist/GoldenGatePatcher.app
    進捗バーと段階ログで状態を確認できる。失敗したら原因を直して
    再実行すれば、完了済み段階を飛ばして再開する。
 5. 「上流チェック」で hao-patcher / hao-runtime の更新有無を確認できる。
+6. Golden Gate 起動後は「Tahoe構成の取り込み」で、Tahoe で実働して
+   いる Kext / ACPI をチェックリストから選んで OC-GoldenGate へ
+   コピーできる。Wi-Fi kext は Tahoe 構成から推測した候補
+   (ForbiddenItlwm / AirportItlwm / itlwm / なし等) から選べる。
+   適用前に ESP 全体をバックアップし、ESP 空き不足・衝突
+   (GG必須kext、AICPM、MaxKernel<27) は書き込み前に停止する。
+   Tahoe 側 OC/ は変更しない。
 
 ### コア CLI のみで実行
 
@@ -132,6 +139,12 @@ python3 -m ggpatcher pipeline status --options opts.json   # 段階状態
 python3 -m ggpatcher pipeline run --options opts.json \
     --execute --elevate --confirm-container disk1    # 全工程 (認可1回)
 python3 -m ggpatcher check-upstream                  # 上流更新チェック
+python3 -m ggpatcher import-tahoe list --efi-dir /Volumes/EFI/EFI
+python3 -m ggpatcher import-tahoe plan --efi-dir /Volumes/EFI/EFI \
+    --wifi ForbiddenItlwm.kext                       # サイズ/衝突確認
+python3 -m ggpatcher import-tahoe apply --efi-dir /Volumes/EFI/EFI \
+    --backup ~/gg-build/backup/esp-before-import.tar \
+    --execute --confirm                              # GG起動後に適用
 scripts/make-usb.sh --kit /path/to/kit --esp /path/to/EFI \
     --basesystem /path/to/BaseSystem.dmg             # dry-run
 ```
