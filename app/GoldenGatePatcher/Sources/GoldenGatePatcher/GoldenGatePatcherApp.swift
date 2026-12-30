@@ -106,6 +106,11 @@ struct ContentView: View {
     // AirportItlwm Golden Gate build, SHA256-pinned. Eric
     // BlueToolFixup (macOS 14-27) replaces stock BlueToolFixup.
     @State private var wifiAlt = "auto"
+    // Tahoe-donor GPU driver, selected by CPU + GPU generation
+    // (user decision 2026-12-30). Acceleration only when the
+    // donor set incl. Metal driver binary is complete; until
+    // then -igfxvesa software rendering reaches the GUI.
+    @State private var gpuDonor = "auto"
     @State private var ericBt = true
     @State private var ggDataDir = "/Volumes/Golden Gate - Data"
     // Recreate size defaults to the verified 86GB container.
@@ -192,7 +197,7 @@ struct ContentView: View {
         let services = servicesEnabled
             ? "有効 (既定、Bluetooth kextはTahoe構成流用)" : "無効"
         return "Tahoe同一identity/quirks/boot-args、"
-            + "-igfxvesa・amfi_force_policy除去(KBL framebuffer)、"
+            + "TahoeドナーGPU driver(CPU/GPU世代で選択:\(gpuDonor)、完全時のみ加速・未完全時は-igfxvesa)、amfi_force_policy除去、"
             + "ネットワーク/Bluetooth kext有効化、"
             + "OCLP Wi-Fi/Bluetoothパッチ\(oclp)、"
             + "bluetoothd/searchpartyd/mds\(services)、"
@@ -345,6 +350,10 @@ struct ContentView: View {
                     Text("なし").tag("none")
                 }
                 Toggle("Eric BlueToolFixup", isOn: $ericBt)
+                Picker("TahoeドナーGPU driver", selection: $gpuDonor) {
+                    Text("自動 (CPU/GPU世代で選択)").tag("auto")
+                    Text("なし (ソフトウェア描画)").tag("none")
+                }
             }
             .disabled(running)
             HStack {
@@ -571,7 +580,8 @@ struct ContentView: View {
                     servicesEnabled ? "--services"
                                     : "--no-services",
                     "--wifi-alt", wifiAlt,
-                    ericBt ? "--eric-bt" : "--no-eric-bt"]
+                    ericBt ? "--eric-bt" : "--no-eric-bt",
+                    "--gpu-donor", gpuDonor]
         if execute {
             let stamp = ISO8601DateFormatter().string(from: Date())
                 .replacingOccurrences(of: ":", with: "")

@@ -830,6 +830,71 @@ def _wifi_alt_install(efi, fetched):
     return lines
 
 
+def _gpu_donor_resolve(args):
+    """Tahoe-donor GPU driver plan by CPU + GPU generation.
+
+    Returns (plan, complete). complete is True only when the
+    donor set staged/present includes the Metal driver binary;
+    until then boot-profile keeps -igfxvesa (software GUI).
+    """
+    from . import gpu_donor
+    choice = getattr(args, "gpu_donor", "auto") or "auto"
+    if choice == "none":
+        print("TahoeドナーGPU driver: なし (明示指定、"
+              "ソフトウェア描画)")
+        return None, False
+    brand = getattr(args, "cpu_brand", "") \
+        or gpu_donor.detect_cpu_brand()
+    vendor = device = 0
+    pci = getattr(args, "gpu_pci", "") or ""
+    if pci and ":" in pci:
+        v, d = pci.split(":", 1)
+        vendor, device = int(v, 16), int(d, 16)
+    else:
+        vendor, device = gpu_donor.detect_gpu_pci()
+    tahoe_root = Path(getattr(args, "tahoe_root", "") or "/")
+    plan = gpu_donor.select_donor_set(
+        brand, vendor, device, tahoe_root)
+    for line in plan.lines():
+        print(f"TahoeドナーGPU driver: {line}")
+    staged = getattr(args, "donor_dir", "") or ""
+    complete = plan.complete
+    if staged and Path(staged).is_dir():
+        problems = gpu_donor.verify_staged(Path(staged))
+        if problems:
+            complete = False
+            for problem in problems:
+                print(f"TahoeドナーGPU driver: staging検証失敗 "
+                      f"{problem}")
+        else:
+            complete = True
+            print("TahoeドナーGPU driver: staging検証OK "
+                  f"({staged})")
+    return plan, complete
+
+
+def cmd_gpu_donor(args) -> int:
+    """gpu-donor plan|stage: CPU/GPU generation -> Tahoe donor."""
+    from . import gpu_donor
+    plan, complete = _gpu_donor_resolve(args)
+    if plan is None:
+        return 0
+    if args.gpu_donor_command == "plan":
+        print("Plan only -- nothing was written.")
+        return 0 if not plan.problems else 3
+    dest = Path(args.donor_dir).expanduser()
+    try:
+        manifest = gpu_donor.stage_donor_set(
+            plan, Path(args.tahoe_root or "/"), dest)
+    except (OSError, ValueError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
+    print(f"OK: Tahoeドナー {manifest['family']} を "
+          f"{dest} へ staging "
+          f"({len(manifest['files'])} files, SHA256記録)")
+    return 0
+
+
 def cmd_boot_profile(args) -> int:
     """First-boot profile, plan or apply (2026-12-30 全修正).
 
@@ -864,11 +929,12 @@ def cmd_boot_profile(args) -> int:
         print(f"OCLP Wi-Fi/Bluetoothパッチ: "
               f"{'あり' if oclp else 'なし'} (明示指定)")
     wifi_alt, eric_bt = _wifi_alt_resolve(args, tahoe)
+    _donor_plan, donor_complete = _gpu_donor_resolve(args)
     gg = plistlib.loads(gg_path.read_bytes())
     gg_new, report = boot_profile.apply_boot_profile(
         gg, tahoe or None, minimal=args.minimal, oclp_wifi_bt=oclp,
         services=args.services, wifi_alt=wifi_alt,
-        eric_bt=eric_bt)
+        eric_bt=eric_bt, gpu_donor_complete=donor_complete)
     for line in _wifi_alt_plan_lines(efi, wifi_alt, eric_bt):
         print(line)
     for change in report.changes:
@@ -910,7 +976,9 @@ def cmd_boot_profile(args) -> int:
                 "--oclp-wifi-bt" if oclp else "--no-oclp-wifi-bt",
                 "--services" if args.services else "--no-services",
                 "--wifi-alt", wifi_alt,
-                "--eric-bt" if eric_bt else "--no-eric-bt"]
+                "--eric-bt" if eric_bt else "--no-eric-bt",
+                "--gpu-donor",
+                getattr(args, "gpu_donor", "auto") or "auto"]
         if args.gg_data_dir:
             argv += ["--gg-data-dir", args.gg_data_dir]
         for uuid in args.exclude_volume_uuid:
@@ -1022,10 +1090,14 @@ def cmd_pipeline_boot_profile(args) -> int:
             wifi_alt, eric_bt, work / "wifi-alt-cache")
         gg_path = efi / esp_mod.GG_OC_DIR / "config.plist"
         gg = plistlib.loads(gg_path.read_bytes())
+        _donor_plan, donor_complete = _gpu_donor_resolve(args)
+        record["gpu_donor_complete"] = donor_complete
+        if _donor_plan is not None:
+            record["gpu_donor_family"] = _donor_plan.family
         gg_new, report = boot_profile.apply_boot_profile(
             gg, tahoe or None, minimal=True, oclp_wifi_bt=oclp,
             services=args.services, wifi_alt=wifi_alt,
-            eric_bt=eric_bt)
+            eric_bt=eric_bt, gpu_donor_complete=donor_complete)
         record["services"] = args.services
         bt_plan = boot_profile.kext_files_plan(
             efi, gg_new, esp_mod.tahoe_oc_dir(efi))
@@ -1645,6 +1717,14 @@ def main(argv=None) -> int:
                     default=None,
                     help="Eric BlueToolFixup (default: on with "
                          "a Wi-Fi alternative)")
+    bp.add_argument("--gpu-donor", choices=("auto", "none"),
+                    default="auto",
+                    help="Tahoe-donor GPU driver by CPU+GPU "
+                         "generation (default auto)")
+    bp.add_argument("--cpu-brand", default="")
+    bp.add_argument("--gpu-pci", default="")
+    bp.add_argument("--tahoe-root", default="/")
+    bp.add_argument("--donor-dir", default="")
     bp.set_defaults(fn=cmd_pipeline_boot_profile)
 
     rc_top = sub.add_parser(
@@ -1836,6 +1916,24 @@ def main(argv=None) -> int:
                          help="Eric BlueToolFixup 2.8.1 "
                               "(macOS 14-27; default: on when "
                               "a Wi-Fi alternative is selected)")
+
+        bpp.add_argument("--gpu-donor",
+                         choices=("auto", "none"), default="auto",
+                         help="Tahoe-donor GPU driver selected "
+                              "by CPU+GPU generation (default "
+                              "auto; acceleration only when the "
+                              "donor set incl. Metal driver "
+                              "binary is complete)")
+        bpp.add_argument("--cpu-brand", default="",
+                         help="CPU brand string override "
+                              "(default: sysctl)")
+        bpp.add_argument("--gpu-pci", default="",
+                         help="GPU PCI id vendor:device hex "
+                              "(default: ioreg)")
+        bpp.add_argument("--tahoe-root", default="/",
+                         help="Tahoe System root (donor source)")
+        bpp.add_argument("--donor-dir", default="",
+                         help="staged donor set dir to verify")
         bpp.add_argument("--wifi-cache", default="",
                          help="download cache for pinned "
                               "alternative kexts")
@@ -1851,6 +1949,24 @@ def main(argv=None) -> int:
         bpp.add_argument("--execute", action="store_true")
         bpp.add_argument("--confirm", action="store_true")
         bpp.set_defaults(fn=cmd_boot_profile)
+
+    gd_top = sub.add_parser(
+        "gpu-donor",
+        help="Tahoe-donor GPU driver selected by CPU+GPU "
+             "generation (plan|stage, SHA256 manifest)")
+    gd_sub = gd_top.add_subparsers(dest="gpu_donor_command",
+                                   required=True)
+    for name in ("plan", "stage"):
+        gdp = gd_sub.add_parser(name)
+        gdp.add_argument("--gpu-donor",
+                         choices=("auto", "none"), default="auto")
+        gdp.add_argument("--cpu-brand", default="")
+        gdp.add_argument("--gpu-pci", default="",
+                         help="vendor:device hex, e.g. 8086:5916")
+        gdp.add_argument("--tahoe-root", default="/")
+        gdp.add_argument("--donor-dir", default="",
+                         help="staging destination / verify dir")
+        gdp.set_defaults(fn=cmd_gpu_donor)
 
     c = sub.add_parser("check-upstream",
                        help="compare hao-patcher / hao-runtime HEADs "

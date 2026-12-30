@@ -231,7 +231,9 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
                          "--verbose-boot" if opts.verbose_boot
                          else "--no-verbose-boot"]]),
         # First-boot profile (2026-12-30 全修正): Tahoe identity/
-        # quirks/boot-args base, -igfxvesa/amfi_force_policy out,
+        # quirks/boot-args base, Tahoe-donor GPU driver by CPU/GPU
+        # generation (acceleration only when complete, else
+        # -igfxvesa software GUI), amfi_force_policy out,
         # network+BT on, OCLP off unless Tahoe has it, services
         # enabled, printf flood silenced, GG Data side fixed.
         Stage("boot-profile", "起動プロファイル",

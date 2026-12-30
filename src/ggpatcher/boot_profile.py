@@ -15,9 +15,17 @@ this profile does about each (user decision 2026-12-30: fix all):
   non-generic identity; this is the belt-and-braces path for an
   already-assembled ESP.) Identity values are copied, never
   printed.
-- ``-igfxvesa`` forced the VESA framebuffer although the GG
-  system ships AppleIntelKBLGraphicsFramebuffer for the UHD 620:
-  removed, WhateverGreen + the KBL framebuffer drive the panel.
+- Darwin 27 ships no Intel GPU driver and the GG system has
+  no AppleIntelKBLGraphicsMTLDriver binary (Tahoe keeps it in
+  its dyld shared cache), so WindowServer cannot create a
+  MetalDevice and the GUI never appears (measured IdeaPad
+  2026-12-30; hao docs/own-opencore.md Surface Book). GPU
+  drivers therefore come from the Tahoe donor, selected by
+  CPU + GPU generation (gpu_donor.py, LSM tahoe-donor style).
+  Until that donor set is complete (MTLDriver binary included)
+  ``-igfxvesa`` stays: firmware framebuffer + skip-hello is
+  the GUI-reachable software path. WhateverGreen needs
+  ``-wegbeta`` on Darwin 27.
 - ``amfi_force_policy=8`` (hao's dyld policy hardening) kills
   Chrome's renderer and is not needed for first boot: removed.
   boot-args are Tahoe's plus hao's required set
@@ -190,10 +198,11 @@ DISABLED_PLIST_REL = Path(
 
 # hao's required boot-args on top of Tahoe's (amfi_force_policy
 # deliberately absent: removed 2026-12-30, see module docstring).
-HAO_BOOT_ARGS = ("-lilubetaall", "amfi_get_out_of_my_way=1",
+HAO_BOOT_ARGS = ("-lilubetaall", "-wegbeta",
+                 "amfi_get_out_of_my_way=1",
                  "auxKCAtBoot=false")
 REMOVED_BOOT_ARG_PREFIXES = ("amfi_force_policy=",)
-REMOVED_BOOT_ARGS = ("-igfxvesa",)
+REMOVED_BOOT_ARGS = ()
 
 NX_PATCH_COMMENT = ("hao: silence Data/Stack execution printf "
                     "(NX flood)")
@@ -315,7 +324,8 @@ def _merge_tahoe_base(new: dict, tahoe: dict, report) -> None:
 
 
 def _merged_boot_args(new: dict, tahoe, *, minimal, bt_on,
-                      verbose, report) -> list:
+                      verbose, report,
+                      gpu_donor_complete=False) -> list:
     if tahoe:
         # Tahoe base first, then GG-only args already present
         # (hao set, -v) in their existing order: idempotent.
@@ -346,6 +356,22 @@ def _merged_boot_args(new: dict, tahoe, *, minimal, bt_on,
             args.append("-crypt_force_avx")
             report.changes.append(
                 "boot-args: -crypt_force_avx 追加 (CryptexFixup)")
+        # Tahoe-donor GPU driver: acceleration only when the
+        # donor set is complete (MTLDriver binary included).
+        # Until then -igfxvesa keeps WindowServer on the
+        # firmware framebuffer instead of crash-looping on
+        # Failed to create MetalDevice (gpu_donor.py).
+        if gpu_donor_complete and "-igfxvesa" in args:
+            args.remove("-igfxvesa")
+            report.changes.append(
+                "boot-args: -igfxvesa 除去 "
+                "(TahoeドナーGPU driver完全、加速有効)")
+        if not gpu_donor_complete and "-igfxvesa" not in args:
+            args.append("-igfxvesa")
+            report.changes.append(
+                "boot-args: -igfxvesa 追加 "
+                "(TahoeドナーGPU driver未完全: Metal driver"
+                "本体が揃うまでソフトウェア描画でGUI到達)")
         if verbose and "-v" not in args:
             args.append("-v")
             report.changes.append(
@@ -432,7 +458,8 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
                        services: bool = True,
                        verbose: bool = True,
                        wifi_alt: str = "none",
-                       eric_bt: bool = False):
+                       eric_bt: bool = False,
+                       gpu_donor_complete: bool = False):
     """Return (new_config, report). Input is not mutated.
 
     With tahoe_config, Tahoe's identity/quirks/DeviceProperties/
@@ -487,6 +514,15 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
                 want = True if tahoe_enabled is None \
                     else base in tahoe_enabled
                 kind = "Tahoe実証kext"
+            # Lilu/WhateverGreen must load on Darwin 27:
+            # lift a Tahoe-era MaxKernel cap (with -wegbeta).
+            if base in ("Lilu.kext", "WhateverGreen.kext"):
+                cap = entry.get("MaxKernel") or ""
+                if cap and cap < "27.0.0":
+                    entry["MaxKernel"] = "27.99.99"
+                    report.changes.append(
+                        f"kext MaxKernel=27.99.99: {bundle} "
+                        "(Darwin 27でロード、-wegbeta併用)")
             if want is not None and bool(entry.get("Enabled")) != want:
                 entry["Enabled"] = want
                 report.changes.append(
@@ -544,7 +580,7 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
                 "Kernel.Patch除去: NX/AHCI printf抑制")
     args = _merged_boot_args(new, tahoe_config, minimal=minimal,
                              bt_on=bt_on, verbose=verbose,
-                             report=report)
+                             report=report, gpu_donor_complete=gpu_donor_complete)
     if _boot_args(new) != args:
         _set_boot_args(new, args)
         report.changes.append(

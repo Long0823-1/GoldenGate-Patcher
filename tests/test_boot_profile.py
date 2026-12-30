@@ -80,7 +80,10 @@ class BootProfileTest(unittest.TestCase):
         assert new["Booter"]["Quirks"] == {"ProvideCustomSlide": True}
         assert new["Kernel"]["Emulate"]["DummyPowerManagement"]
         args = new["NVRAM"]["Add"][bp.BOOT_ARGS_GUID]["boot-args"]
-        assert "-igfxvesa" not in args
+        # Tahoe-donor GPU driver incomplete by default:
+        # -igfxvesa stays (software GUI), -wegbeta added.
+        assert "-igfxvesa" in args.split()
+        assert "-wegbeta" in args.split()
         assert "amfi_force_policy" not in args
         assert "-btleadv" not in args.split()
         for want in ("darkwake=0", "unfairgva=4",

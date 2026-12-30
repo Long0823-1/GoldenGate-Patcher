@@ -25,3 +25,26 @@ bind するか、Metal フレームワーク (27 自前) が旧ドライバの
 IOAccelerator プラグインを列挙するかは、実イメージで測るまで分からない。
 HD 4000 では上流がこの経路を通しているため、世代が新しいほど
 donor との差は小さい見込みだが、見込みは実証ではない。
+
+## Tahoeドナー選択 (CPU/GPU世代、2026-12-30)
+
+GPUドライバはTahoeドナーから取得し、CPU世代とGPU世代の両方で
+特定して選択する (`src/ggpatcher/gpu_donor.py`、GUIピッカー
+「TahoeドナーGPU driver」/ CLI `gpu-donor plan|stage` /
+`boot-profile --gpu-donor auto|none`)。LSMのtahoe-donor方式
+(コピー内容をSHA256 manifestへ記録し、使用前に検証) を踏襲する。
+
+実測 (IdeaPad 320、i5-8250U 第8世代Kaby Lake-R / UHD 620
+8086:5916、Tahoe 26.7.5): Darwin 27にIntel GPUドライバは無く、
+GG側にAppleIntelKBLGraphicsMTLDriver本体が無いため
+WindowServerがMetalDeviceを作れずGUIが出ない。Tahoe側でも
+MTLDriver本体はdyld shared cache内にあり、bundleコピーだけでは
+不完全である。ドナー完全性はファイル単位で判定し、不完全な
+間は `-igfxvesa` + skip-helloのソフトウェア描画でGUI到達させる。
+完全なドナーセット (Metal driver本体含む) が揃ったときだけ
+`-igfxvesa` を外して加速を有効化する。WhateverGreenは
+Darwin 27で `-wegbeta` が必要で、Lilu/WEGのMaxKernel capは
+27.99.99へ引き上げる。
+
+同世代HD 620ではTahoeドナー移植でGG上Metal 3動作の実機報告が
+ある (chris1111 Golden、EliteBook 840 G4)。5916自体は未検証。

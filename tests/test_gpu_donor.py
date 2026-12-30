@@ -1,0 +1,128 @@
+"""Tahoe-donor GPU driver selection by CPU + GPU generation."""
+import tempfile
+import unittest
+from pathlib import Path
+
+from ggpatcher import boot_profile as bp
+from ggpatcher import gpu_donor as gd
+
+IDEAPAD_CPU = "Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz"
+
+
+class CpuGenerationTest(unittest.TestCase):
+    def test_ideapad_8th_gen_kaby_lake_r(self):
+        cpu = gd.cpu_generation(IDEAPAD_CPU)
+        self.assertEqual(cpu.generation, 8)
+        self.assertEqual(cpu.igpu_family, "intel-kbl")
+
+    def test_generations(self):
+        cases = {
+            "Intel(R) Core(TM) i7-3770 CPU": (3, "intel-ivb"),
+            "Intel(R) Core(TM) i5-6300U CPU": (6, "intel-skl"),
+            "Intel(R) Core(TM) i7-7700HQ CPU": (7, "intel-kbl"),
+            "Intel(R) Core(TM) i7-8700K CPU": (8, "intel-kbl"),
+            "Intel(R) Core(TM) i5-10400 CPU": (10, "intel-icl"),
+        }
+        for brand, want in cases.items():
+            cpu = gd.cpu_generation(brand)
+            self.assertEqual(
+                (cpu.generation, cpu.igpu_family), want, brand)
+
+    def test_unknown_brand_not_guessed(self):
+        cpu = gd.cpu_generation("Some CPU")
+        self.assertIsNone(cpu.generation)
+
+
+class SelectDonorSetTest(unittest.TestCase):
+    def test_ideapad_selects_kbl(self):
+        plan = gd.select_donor_set(IDEAPAD_CPU, 0x8086, 0x5916)
+        self.assertEqual(plan.family, "intel-kbl")
+        self.assertEqual(plan.problems, [])
+        self.assertTrue(any("KBLGraphicsMTLDriver" in f
+                            for f in plan.files))
+
+    def test_cpu_gpu_mismatch_refused(self):
+        plan = gd.select_donor_set(
+            "Intel(R) Core(TM) i5-6300U CPU", 0x8086, 0x5916)
+        self.assertIsNone(plan.family)
+        self.assertTrue(plan.problems)
+
+    def test_unknown_gpu_refused(self):
+        plan = gd.select_donor_set(IDEAPAD_CPU, 0x8086, 0x9999)
+        self.assertIsNone(plan.family)
+
+    def test_incomplete_donor_reported(self):
+        with tempfile.TemporaryDirectory() as td:
+            plan = gd.select_donor_set(
+                IDEAPAD_CPU, 0x8086, 0x5916, Path(td))
+            self.assertFalse(plan.complete)
+            self.assertTrue(plan.missing)
+            self.assertTrue(plan.missing_binaries)
+
+    def test_stage_and_verify_complete_set(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "tahoe"
+            for rel in gd.DONOR_SETS["intel-kbl"]:
+                d = root / rel / "Contents" / "MacOS"
+                d.mkdir(parents=True)
+                (d / Path(rel).stem).write_bytes(b"bin")
+            for rel in gd.REQUIRED_BINARIES["intel-kbl"]:
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"bin")
+            plan = gd.select_donor_set(
+                IDEAPAD_CPU, 0x8086, 0x5916, root)
+            self.assertTrue(plan.complete, plan.lines())
+            dest = Path(td) / "staged"
+            manifest = gd.stage_donor_set(plan, root, dest)
+            self.assertEqual(manifest["family"], "intel-kbl")
+            self.assertEqual(gd.verify_staged(dest), [])
+
+    def test_stage_refuses_incomplete(self):
+        with tempfile.TemporaryDirectory() as td:
+            plan = gd.select_donor_set(
+                IDEAPAD_CPU, 0x8086, 0x5916, Path(td))
+            with self.assertRaises(ValueError):
+                gd.stage_donor_set(plan, Path(td),
+                                   Path(td) / "out")
+
+
+def _config(boot_args=""):
+    return {
+        "Kernel": {"Add": [
+            {"BundlePath": "Lilu.kext", "Enabled": True,
+             "MaxKernel": "25.99.99"},
+            {"BundlePath": "WhateverGreen.kext",
+             "Enabled": True, "MaxKernel": "25.99.99"},
+        ]},
+        "NVRAM": {"Add": {bp.BOOT_ARGS_GUID: {
+            "boot-args": boot_args}}},
+    }
+
+
+class BootProfileDonorTest(unittest.TestCase):
+    def _args(self, config):
+        return config["NVRAM"]["Add"][bp.BOOT_ARGS_GUID][
+            "boot-args"].split()
+
+    def test_incomplete_donor_keeps_igfxvesa_and_wegbeta(self):
+        new, _ = bp.apply_boot_profile(_config())
+        args = self._args(new)
+        self.assertIn("-igfxvesa", args)
+        self.assertIn("-wegbeta", args)
+        for entry in new["Kernel"]["Add"]:
+            self.assertEqual(entry["MaxKernel"], "27.99.99")
+
+    def test_complete_donor_removes_igfxvesa(self):
+        new, _ = bp.apply_boot_profile(
+            _config("-igfxvesa"), gpu_donor_complete=True)
+        self.assertNotIn("-igfxvesa", self._args(new))
+
+    def test_idempotent(self):
+        new, _ = bp.apply_boot_profile(_config())
+        again, report = bp.apply_boot_profile(new)
+        self.assertEqual(report.changes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
