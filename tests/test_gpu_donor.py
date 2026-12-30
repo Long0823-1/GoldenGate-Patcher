@@ -191,3 +191,26 @@ class PipelinePythonpathTest(unittest.TestCase):
             cmd = pipeline.elevation_command(
                 ["python3", "-m", "ggpatcher"], "someone")
         self.assertIn("PYTHONPATH=/app/Resources", cmd[-1])
+
+
+class AssessEspExistingGgTest(unittest.TestCase):
+    def test_existing_gg_tree_counts_as_paid_space(self):
+        import plistlib
+        from ggpatcher import esp
+        with tempfile.TemporaryDirectory() as td:
+            efi = Path(td) / "EFI"
+            oc = efi / "OC-Tahoe"
+            (oc / "Kexts" / "Lilu.kext").mkdir(parents=True)
+            (oc / "Kexts" / "Lilu.kext" / "x").write_bytes(
+                b"x" * 4096)
+            (oc / "OpenCore.efi").write_bytes(b"x" * 4096)
+            (oc / "config.plist").write_bytes(plistlib.dumps(
+                {"Kernel": {"Add": [
+                    {"BundlePath": "Lilu.kext",
+                     "Enabled": True}]}}))
+            gg = efi / esp.GG_OC_DIR
+            gg.mkdir(parents=True)
+            (gg / "OpenCore.efi").write_bytes(b"x" * 2 * 1024 * 1024)
+            assessment = esp.assess_esp(efi, 8 * 1024 * 1024)
+            self.assertTrue(assessment.separate_fits,
+                            assessment.render())

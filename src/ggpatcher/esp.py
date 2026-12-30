@@ -2127,8 +2127,15 @@ def assess_esp(efi_dir: Path, free_bytes: int,
     slim = slim_oc_size(tahoe_dir, config)
     full = tree_size(tahoe_dir)
     cleanup = esp_cleanup_plan(efi_dir).total_bytes
+    # An existing GG tree already occupies its space: reinstall
+    # reuses it, so it is not new demand (measured 2026-12-30:
+    # ESP free 8MiB with GG tree present, preflight demanded the
+    # full slim size again and refused the reinstall).
+    gg_dir = efi_dir / GG_OC_DIR
+    existing_gg = tree_size(gg_dir) if gg_dir.is_dir() else 0
     plan = slim_oc_plan(tahoe_dir, config,
-                        free_bytes=free_bytes + cleanup,
+                        free_bytes=free_bytes + cleanup
+                        + existing_gg,
                         reserve_bytes=REFIND_ESP_BYTES + headroom_bytes)
     fits = plan.fits
     return EspAssessment(free_bytes=free_bytes, slim_bytes=slim,
