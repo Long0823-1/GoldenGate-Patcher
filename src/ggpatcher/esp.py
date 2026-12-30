@@ -508,13 +508,21 @@ def visibility_targets(volume_dir: Path, kind: str) -> list[Path]:
     targets = []
     groups = []
     for child in sorted(volume_dir.iterdir()):
-        if child.is_symlink() or not child.is_dir():
+        # Skip dot dirs (.fseventsd etc.): stat under them can
+        # raise PermissionError on a mounted Preboot volume
+        # (measured 2026-12-30) and they are never volume groups.
+        if child.name.startswith("."):
             continue
-        boot_dir = child / ("System/Library/CoreServices"
-                            if kind == "preboot"
-                            else "com.apple.recovery.boot")
-        if _UUID_DIR_RE.match(child.name) or boot_dir.is_dir():
-            groups.append((child, boot_dir))
+        try:
+            if child.is_symlink() or not child.is_dir():
+                continue
+            boot_dir = child / ("System/Library/CoreServices"
+                                if kind == "preboot"
+                                else "com.apple.recovery.boot")
+            if _UUID_DIR_RE.match(child.name) or boot_dir.is_dir():
+                groups.append((child, boot_dir))
+        except OSError:
+            continue
     if not groups:
         return []
     targets.append(volume_dir / ".contentVisibility")
