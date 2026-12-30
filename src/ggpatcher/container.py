@@ -36,10 +36,14 @@ def _containers(apfs_list: dict) -> list[dict]:
     return apfs_list.get("Containers", []) or []
 
 
+RESUME_ROLES = {"System", "Data", "Preboot", "Recovery", "VM"}
+
+
 def validate_container(apfs_list: dict, target: str,
                        running_container: str,
                        min_size_gib: int = MIN_SIZE_GIB,
                        placeholder_names: tuple[str, ...] = ("Golden Gate",),
+                       resume: bool = False,
                        ) -> ContainerTarget:
     """Check TARGET (a container reference like "disk5") for assembly.
 
@@ -99,6 +103,21 @@ def validate_container(apfs_list: dict, target: str,
             f"{min_size_gib}GiB minimum")
 
     volumes = container.get("Volumes", []) or []
+    if resume:
+        # A half-assembled container from a failed run: exactly the
+        # five OS volumes group-volumes created, nothing else.
+        # hao-assemble still verifies its own build record against
+        # the container before writing; this only lets the GUI gate
+        # recognise the resume shape instead of refusing it as an
+        # existing install.
+        roles = [tuple(v.get("Roles", []) or []) for v in volumes]
+        flat = [r for role in roles for r in role]
+        if sorted(flat) != sorted(RESUME_ROLES) or \
+                any(len(role) != 1 for role in roles):
+            result.refusals.append(
+                "container is not a resumable half-assembled target "
+                f"(volume roles: {flat}); refusing")
+        return result
     unexpected = []
     for volume in volumes:
         roles = volume.get("Roles", []) or []

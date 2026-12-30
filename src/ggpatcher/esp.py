@@ -36,11 +36,56 @@ from __future__ import annotations
 import copy
 import plistlib
 import shutil
+import subprocess
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 MIN_KERNEL = "27.0.0"   # Darwin 27 = Golden Gate; Tahoe is Darwin 25
+
+
+def _diskutil_info(device: str, runner) -> dict:
+    proc = runner(["diskutil", "info", "-plist", device])
+    if proc.returncode != 0:
+        return {}
+    try:
+        return plistlib.loads(proc.stdout)
+    except Exception:
+        return {}
+
+
+@contextmanager
+def borrow_esp_mount(device: str, runner=None):
+    """Yield the ESP mount point, borrowing an existing mount.
+
+    User rule (2026-12-30, after mount_msdos "Resource busy" failed
+    the real assembly because the ESP was already mounted at
+    /Volumes/EFI): if the ESP is already mounted, use that mount
+    point and leave it mounted; if it is not mounted, mount it
+    ourselves and unmount it ourselves when done. Automatic either
+    way -- the caller never asks the user to mount anything.
+
+    Yields "" when the ESP cannot be mounted/read; the caller
+    decides whether that is a refusal or a degraded report.
+    """
+    if runner is None:
+        def runner(cmd):
+            return subprocess.run(cmd, capture_output=True)
+    info = _diskutil_info(device, runner)
+    mount_point = info.get("MountPoint", "") or ""
+    owned = False
+    if not mount_point:
+        proc = runner(["diskutil", "mount", device])
+        if proc.returncode == 0:
+            info = _diskutil_info(device, runner)
+            mount_point = info.get("MountPoint", "") or ""
+            owned = bool(mount_point)
+    try:
+        yield mount_point
+    finally:
+        if owned:
+            runner(["diskutil", "unmount", device])
 
 # Kexts Golden Gate needs injected by OpenCore. Bundle paths are relative
 # to EFI/OC/Kexts, as in the hao generic ESP.

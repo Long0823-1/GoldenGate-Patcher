@@ -178,6 +178,110 @@ class AssemblePreflightTest(unittest.TestCase):
         self.assertEqual((container, error), ("disk1", ""))
 
 
+class EspBorrowTest(unittest.TestCase):
+    """ESP borrow rule: mounted -> use as-is, never unmount;
+    unmounted -> mount ourselves, unmount ourselves. Automatic."""
+
+    def _runner(self, mount_points):
+        import plistlib
+        from types import SimpleNamespace
+        calls = []
+        state = {"mount": mount_points[0]}
+
+        def runner(cmd):
+            calls.append(cmd)
+            if cmd[:2] == ["diskutil", "info"]:
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=plistlib.dumps(
+                        {"MountPoint": state["mount"]}))
+            if cmd[:2] == ["diskutil", "mount"]:
+                state["mount"] = mount_points[1]
+                return SimpleNamespace(returncode=0, stdout=b"")
+            return SimpleNamespace(returncode=0, stdout=b"")
+        return runner, calls
+
+    def test_already_mounted_is_borrowed_not_unmounted(self):
+        from ggpatcher import esp
+        runner, calls = self._runner(["/Volumes/EFI", "/Volumes/EFI"])
+        with esp.borrow_esp_mount("disk0s2", runner=runner) as mount:
+            self.assertEqual(mount, "/Volumes/EFI")
+        self.assertNotIn(["diskutil", "mount", "disk0s2"], calls)
+        self.assertNotIn(["diskutil", "unmount", "disk0s2"], calls)
+
+    def test_unmounted_is_mounted_and_cleaned_up(self):
+        from ggpatcher import esp
+        runner, calls = self._runner(["", "/Volumes/EFI"])
+        with esp.borrow_esp_mount("disk0s2", runner=runner) as mount:
+            self.assertEqual(mount, "/Volumes/EFI")
+            self.assertNotIn(["diskutil", "unmount", "disk0s2"],
+                             calls)
+        self.assertIn(["diskutil", "mount", "disk0s2"], calls)
+        self.assertIn(["diskutil", "unmount", "disk0s2"], calls)
+
+    def test_unmountable_yields_empty(self):
+        from types import SimpleNamespace
+        from ggpatcher import esp
+
+        def runner(cmd):
+            return SimpleNamespace(returncode=1, stdout=b"")
+        with esp.borrow_esp_mount("disk0s2", runner=runner) as mount:
+            self.assertEqual(mount, "")
+
+
+def resume_fixture(target="disk1", running="disk2"):
+    gib = 1024 ** 3
+    roles = ["System", "Data", "Preboot", "Recovery", "VM"]
+    return {"Containers": [
+        {"ContainerReference": running,
+         "CapacityCeiling": 156 * gib, "CapacityFree": 100 * gib,
+         "PhysicalStores": [{"DeviceIdentifier": "disk0s4"}],
+         "Volumes": [{"Name": "macOS", "Roles": ["System"]},
+                     {"Name": "macOS - Data", "Roles": ["Data"]}]},
+        {"ContainerReference": target,
+         "CapacityCeiling": 80 * gib, "CapacityFree": 30 * gib,
+         "PhysicalStores": [{"DeviceIdentifier": "disk0s5"}],
+         "Volumes": [{"Name": f"vol-{r}", "Roles": [r]}
+                     for r in roles]},
+    ]}
+
+
+class ResumeTargetTest(unittest.TestCase):
+    def test_half_assembled_container_reidentified(self):
+        container, kind = pipeline.identify_resume_target(
+            resume_fixture(), "disk2", 80)
+        self.assertEqual((container, kind), ("disk1", "resume"))
+
+    def test_extra_volume_is_not_resume(self):
+        fixture = resume_fixture()
+        fixture["Containers"][1]["Volumes"].append(
+            {"Name": "extra", "Roles": []})
+        container, _ = pipeline.identify_resume_target(
+            fixture, "disk2", 80)
+        self.assertEqual(container, "")
+
+    def test_preflight_accepts_resume_shape(self):
+        def reader(args):
+            if args[:2] == ["apfs", "list"]:
+                return resume_fixture()
+            if args[-1] == "/":
+                return {"APFSContainerReference": "disk2"}
+            return {"Content": "EFI", "FilesystemType": "msdos",
+                    "VolumeName": "EFI"}
+        container, error = pipeline.assemble_preflight(
+            opts(), plist_reader=reader)
+        self.assertEqual((container, error), ("disk1", ""))
+
+    def test_validate_container_resume_refuses_wrong_roles(self):
+        from ggpatcher.container import validate_container
+        fixture = resume_fixture()
+        fixture["Containers"][1]["Volumes"] = fixture[
+            "Containers"][1]["Volumes"][:3]
+        target = validate_container(fixture, "disk1", "disk2",
+                                    resume=True)
+        self.assertFalse(target.ok)
+
+
 class AssembleRunTest(unittest.TestCase):
     def test_assemble_reidentified_logged_and_ok(self):
         import contextlib

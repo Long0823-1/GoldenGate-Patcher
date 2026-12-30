@@ -48,7 +48,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .container import validate_container
+from .container import RESUME_ROLES, validate_container
 from .options import Options
 from .plan import GIB
 
@@ -260,6 +260,38 @@ def identify_assemble_target(apfs_list: dict, running_container: str,
     return ref, ""
 
 
+def identify_resume_target(apfs_list: dict, running_container: str,
+                           size_gib: int) -> tuple[str, str]:
+    """Re-identify a half-assembled container after a failed run.
+
+    The 2026-12-30 real run created System/Data/Preboot/Recovery/VM
+    and then failed mounting the ESP; the fresh placeholder shape no
+    longer exists, so re-identification must recognise the resume
+    shape instead of refusing it. Exactly the five OS roles, not
+    Tahoe's container, at least the planned size. hao-assemble
+    verifies its build record against the container before writing,
+    so an unrelated OS container is still refused there.
+    """
+    candidates = []
+    for container in apfs_list.get("Containers", []) or []:
+        ref = container.get("ContainerReference", "")
+        if not ref or ref == running_container:
+            continue
+        volumes = container.get("Volumes", []) or []
+        roles = [tuple(v.get("Roles", []) or []) for v in volumes]
+        flat = [r for role in roles for r in role]
+        if sorted(flat) != sorted(RESUME_ROLES) or \
+                any(len(role) != 1 for role in roles):
+            continue
+        size = int(container.get("CapacityCeiling") or 0)
+        if size and size < int(size_gib * GIB * 0.95):
+            continue
+        candidates.append(ref)
+    if len(candidates) != 1:
+        return "", ""
+    return candidates[0], "resume"
+
+
 def validate_esp_info(info: dict, esp_device: str) -> str:
     """The ESP argument must really be an EFI/FAT partition."""
     content = str(info.get("Content", ""))
@@ -301,12 +333,23 @@ def assemble_preflight(opts: Options,
                     "Tahoeを誤って対象にしないため組立を停止します。")
     container, error = identify_assemble_target(
         apfs_list, running, opts.partition_name, opts.size_gib)
+    resume = False
     if error:
-        return "", error
+        # No fresh placeholder: maybe a failed run left a
+        # half-assembled container to resume (hao-assemble verifies
+        # its build record before writing either way).
+        container, kind = identify_resume_target(
+            apfs_list, running, opts.size_gib)
+        if not container:
+            return "", error
+        resume = kind == "resume"
+        print(f"組立途中のコンテナ {container} を再開対象として"
+              "再特定しました。", flush=True)
     if container == running:
         return "", "対象が起動中Tahoeコンテナです。即停止します。"
     target = validate_container(apfs_list, container, running,
-                                placeholder_names=(opts.partition_name,))
+                                placeholder_names=(opts.partition_name,),
+                                resume=resume)
     if not target.ok:
         return "", "; ".join(target.refusals)
     esp_error = validate_esp_info(esp_info, opts.esp_device)

@@ -237,39 +237,29 @@ def cmd_pipeline_stage_kit(args) -> int:
 
 def cmd_pipeline_esp_backup(args) -> int:
     """Back up the whole ESP tree before assembly touches it."""
-    import subprocess
     import tarfile
     work = Path(args.work)
     out = work / "backup" / "esp-backup.tar"
     if out.exists():
         print(f"ESP backup already exists: {out}")
         return 0
-    mount = subprocess.run(
-        ["diskutil", "info", "-plist", args.esp_device],
-        capture_output=True)
-    if mount.returncode != 0:
-        print(f"REFUSED: ESP {args.esp_device} を確認できません。",
-              file=sys.stderr)
-        return 3
-    import plistlib
-    info = plistlib.loads(mount.stdout)
-    mount_point = info.get("MountPoint", "")
-    if not mount_point:
-        subprocess.run(["diskutil", "mount", args.esp_device],
-                       check=False)
-        mount = subprocess.run(
-            ["diskutil", "info", "-plist", args.esp_device],
-            capture_output=True)
-        info = plistlib.loads(mount.stdout)
-        mount_point = info.get("MountPoint", "")
-    efi = Path(mount_point) / "EFI"
-    if not efi.is_dir():
-        print(f"REFUSED: {efi} がありません。ESP指定を確認して"
-              "ください。", file=sys.stderr)
-        return 3
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(out, "w") as tar:
-        tar.add(efi, arcname="EFI")
+    from . import esp as esp_mod
+    # Borrow an existing mount; mount (and unmount) ourselves only
+    # when the ESP is not mounted. Never leave a mount we made, and
+    # never unmount one that was already there.
+    with esp_mod.borrow_esp_mount(args.esp_device) as mount_point:
+        if not mount_point:
+            print(f"REFUSED: ESP {args.esp_device} を確認できません。",
+                  file=sys.stderr)
+            return 3
+        efi = Path(mount_point) / "EFI"
+        if not efi.is_dir():
+            print(f"REFUSED: {efi} がありません。ESP指定を確認して"
+                  "ください。", file=sys.stderr)
+            return 3
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(out, "w") as tar:
+            tar.add(efi, arcname="EFI")
     print(f"ESP backup written: {out}")
     return 0
 

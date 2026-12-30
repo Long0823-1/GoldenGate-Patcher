@@ -116,23 +116,28 @@ def run_preflight(esp_device: str = "",
             raw = b""
         info = parse_diskutil_info(raw)
         free = esp_free_bytes(info)
-        mount = info.get("MountPoint", "")
-        efi_dir = Path(mount) / "EFI" if mount else None
-        if free is not None and efi_dir and \
-                (efi_dir / "OC" / "config.plist").is_file():
-            assessment = esp_mod.assess_esp(efi_dir, free)
-            ok = config_mode == "merge" or assessment.separate_fits
-            detail = assessment.render()
-            if not ok:
-                detail += (" -- separate mode does not fit this ESP; "
-                           "use config_mode=merge or free ESP space")
-            r.add("esp-space", ok, detail)
-        elif free is not None:
-            r.add("esp-space", True,
-                  f"ESP {esp_device} free {free // (1024 * 1024)}MiB "
-                  "(not mounted; mount it to assess separate vs merge)")
-        else:
-            r.add("esp-space", False,
-                  f"cannot read ESP {esp_device} free space via "
-                  "diskutil info; check the device name")
+        # Borrow an existing mount; if unmounted, mount it ourselves
+        # just for the assessment and unmount it ourselves after.
+        with esp_mod.borrow_esp_mount(esp_device) as mount:
+            efi_dir = Path(mount) / "EFI" if mount else None
+            assessed = bool(
+                free is not None and efi_dir
+                and (efi_dir / "OC" / "config.plist").is_file())
+            if assessed:
+                assessment = esp_mod.assess_esp(efi_dir, free)
+                ok = config_mode == "merge" or assessment.separate_fits
+                detail = assessment.render()
+                if not ok:
+                    detail += (" -- separate mode does not fit this ESP; "
+                               "use config_mode=merge or free ESP space")
+                r.add("esp-space", ok, detail)
+            elif free is not None:
+                r.add("esp-space", True,
+                      f"ESP {esp_device} free "
+                      f"{free // (1024 * 1024)}MiB "
+                      "(could not mount to assess separate vs merge)")
+            else:
+                r.add("esp-space", False,
+                      f"cannot read ESP {esp_device} free space via "
+                      "diskutil info; check the device name")
     return r
