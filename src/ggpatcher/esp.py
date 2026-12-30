@@ -1976,6 +1976,10 @@ class CleanupReport:
     def sufficient(self) -> bool:
         return self.free_bytes + self.freed_bytes >= self.needed_bytes
 
+    def lines(self) -> list[str]:
+        rendered = self.render()
+        return rendered.splitlines() if rendered else []
+
     def render(self) -> str:
         lines = []
         if self.planned:

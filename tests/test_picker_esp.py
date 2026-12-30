@@ -324,6 +324,7 @@ class EspCleanupTest(unittest.TestCase):
             report = esp.ensure_esp_space(efi, needed_bytes=5000,
                                           free_bytes=1000)
             self.assertTrue(report.sufficient)
+            self.assertTrue(report.lines())
             self.assertFalse(any("config.plist.bak-" in i.path
                                  for i in report.deleted))
             self.assertTrue((efi / "OC"
