@@ -178,8 +178,9 @@ class RunRecreate(unittest.TestCase):
                          / "assemble-local.previous-20261230160000"
                          / "build.json").exists())
         state = pipeline.State(self.work)
-        for name in recreate.RESET_STAGES:
-            self.assertEqual(state.get(name)["status"], "pending")
+        for stage in pipeline.reset_stages(Options(), self.work):
+            self.assertEqual(state.get(stage.name)["status"],
+                             "pending")
         self.assertEqual(state.get("fetch-inputs")["status"], "done")
 
 

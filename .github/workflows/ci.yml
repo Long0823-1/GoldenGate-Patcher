@@ -8,7 +8,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python3 -m unittest discover -s tests -v
+      - run: PYTHONPATH=src python3 -m unittest discover -s tests -v
   app:
     runs-on: macos-latest
     steps:

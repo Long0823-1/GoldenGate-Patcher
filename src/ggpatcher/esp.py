@@ -103,6 +103,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from .oc_config import BOOT_ARGS_GUID, write_plist_if_differs
+
 MIN_KERNEL = "27.0.0"   # Darwin 27 = Golden Gate; Tahoe is Darwin 25
 
 
@@ -210,7 +212,6 @@ FRAMEBUFFER_PATCHES = {
 # is ensured automatically (cleanup, then priority trimming).
 TAHOE_INSTANCE_ID = "Tahoe"
 GG_INSTANCE_ID = "GoldenGate"
-BOOT_ARGS_GUID = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
 
 # Misc>Security>ScanPolicy bits (OpenCore Configuration.pdf).
 SCAN_FS_LOCK = 0x00000001
@@ -774,7 +775,7 @@ def merge_config_file(config_path: Path, gpu_family: str = "generic-software",
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         shutil.copy2(config_path,
                      config_path.with_name(f"config.plist.bak-{stamp}"))
-    config_path.write_bytes(plistlib.dumps(merged))
+    write_plist_if_differs(config_path, merged)
     return report
 
 
@@ -1300,7 +1301,7 @@ def install_refind(efi_dir: Path, refind_efi: bytes) -> RefindReport:
     # Tahoe config first: wherever the tree currently sits, it is
     # prepared (LauncherOption disabled) before anything moves.
     if config_changed:
-        tahoe_config_path.write_bytes(plistlib.dumps(prepared))
+        write_plist_if_differs(tahoe_config_path, prepared)
     boot_dir.mkdir(parents=True, exist_ok=True)
     if current is not None and not boot_already \
             and not retreat_path.is_file():
@@ -1642,13 +1643,13 @@ def install_separate_config(efi_dir: Path,
     report.disabled_missing = disable_missing_gg_entries(
         gg_config, gg_dir)
     gg_config_path = gg_dir / "config.plist"
-    gg_config_path.write_bytes(plistlib.dumps(gg_config))
+    write_plist_if_differs(gg_config_path, gg_config)
     report.gg_config = str(gg_config_path)
 
     _, report.chainload_removed = remove_chainload_entry(tahoe_config)
     prepared, changed = prepare_tahoe_config_for_refind(tahoe_config)
     if changed:
-        tahoe_config_path.write_bytes(plistlib.dumps(prepared))
+        write_plist_if_differs(tahoe_config_path, prepared)
     report.tahoe_config_changed = changed
 
     if refind_efi is not None:

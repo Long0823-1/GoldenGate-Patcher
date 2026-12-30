@@ -60,6 +60,7 @@ from .esp import (AICPM_BUNDLES, GG_INSTANCE_ID, GG_KEXTS, GG_OC_DIR,
                   esp_cleanup_plan, fix_dummy_power_management,
                   kext_tier, tahoe_oc_dir, tree_size,
                   verbose_boot_enabled)
+from .oc_config import write_plist_if_differs
 
 GG_DARWIN = (27, 0, 0)
 
@@ -511,7 +512,7 @@ def apply_import(efi_dir: Path, plan: ImportPlan, inv: Inventory,
             entry = copy.deepcopy(tahoe_acpi[path])
             entry["Enabled"] = True
             acpi_add.append(entry)
-    (gg_dir / "config.plist").write_bytes(plistlib.dumps(gg))
+    write_plist_if_differs(gg_dir / "config.plist", gg)
     return {"backup": str(backup_path), "copied": copied,
             "enabled_kexts": plan.enable_kexts,
             "dropped": plan.dropped,

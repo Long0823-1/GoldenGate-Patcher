@@ -75,13 +75,16 @@ from pathlib import Path
 
 from .container import RESUME_ROLES, validate_container
 from .options import Options
+from .paths import STATE_NAME, Layout
 from .plan import GIB
+from .privilege import (drop_privilege_prefix, elevation_command,
+                        sudo_env_for)
+from .privilege import is_root as _is_root
+from .privilege import original_user as _original_user
 
 # Assembly writes a full System/Data pair; refuse a target whose free
 # space could not hold it even if the container ceiling looks right.
 MIN_ASSEMBLE_FREE_GIB = 40
-
-STATE_NAME = "pipeline-state.json"
 
 UPSTREAMS = {
     "hao-patcher": "https://github.com/Long0823-1/hao-patcher.git",
@@ -101,6 +104,10 @@ class Stage:
     # whose marker exists is skipped on resume.
     marker: str = ""
     commands: list[list[str]] = field(default_factory=list)
+    # Completion no longer holds after the GG container is
+    # recreated; recreate's reset list and marker cleanup are
+    # derived from this registry flag, never hand-listed again.
+    reset_on_recreate: bool = False
 
 
 def _clone_or_fetch(url: str, dest: str) -> list:
@@ -115,31 +122,23 @@ def _clone_or_fetch(url: str, dest: str) -> list:
 
 
 def resolve_kit_path(opts: Options, work: Path) -> Path:
-    """The one kit location every stage/gate agrees on.
+    """Delegates to Layout.resolve_kit (paths.py is the one place
+    kit location is decided)."""
+    return Layout(work).resolve_kit(opts.kit)
 
-    Explicit opts.kit wins; otherwise the staged kit the pipeline
-    itself produces, <work>/work/kit-out (sidecar declarations at
-    kit-out.ggpatcher.json). The assemble gate once defaulted to
-    <work>/work/kit, so a GUI recreate with an empty kit field
-    refused a valid kit whose sidecar declared partition_target
-    (real machine 2026-12-30 22:15).
 
-    An explicit kit field naming the kit's parent (<work>/work)
-    or the work root (<work>) resolves to the kit-out inside it:
-    the real GUI options JSON carried kit=~/gg-build/work, so the
-    gate looked for work/kit.json + work.ggpatcher.json and
-    refused a valid kit (2026-12-30 22:19). Only a directory
-    actually containing kit-out/kit.json is descended into;
-    anything else is returned as-is and refused fail-closed."""
-    if not opts.kit:
-        return work / "work" / "kit-out"
-    kit = Path(opts.kit).expanduser()
-    if (kit / "kit.json").is_file():
-        return kit
-    for candidate in (kit / "kit-out", kit / "work" / "kit-out"):
-        if (candidate / "kit.json").is_file():
-            return candidate
-    return kit
+def assemble_command(opts: Options, work: Path,
+                     container: str) -> list[str]:
+    """The one hao-assemble invocation (stage plan and the
+    re-identified-container rebuild share it)."""
+    layout = Layout(work)
+    return [str(layout.hao_assemble),
+            "-volgroup", str(layout.volgroup()),
+            "-container", container,
+            "-confirm-container", container,
+            "-esp", opts.esp_device or "<esp>",
+            str(layout.resolve_kit(opts.kit)),
+            str(layout.assemble_local)]
 
 
 def stage_plan(opts: Options, work: Path) -> list[Stage]:
@@ -163,10 +162,7 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
     # store/artifacts/volgroup-*/volgroup, local work folder
     # work/assemble-local. The earlier work/volgroup + work/local
     # guesses never existed on the machine (2026-12-30 reinstall).
-    volgroups = sorted(work.glob(
-        "store/artifacts/volgroup-*/volgroup"))
-    volgroup = str(volgroups[-1]) if volgroups else \
-        f"{w}/work/volgroup"
+    volgroup = str(Layout(work).volgroup())
     container = opts.container or "<container>"
     esp = opts.esp_device or "<esp>"
     return [
@@ -234,7 +230,7 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
         # Golden Gate, first boot verbose. An existing GG tree is
         # kept; only the standard settings are re-applied.
         Stage("gg-config", "GG側OpenCore生成 (Tahoe構成基礎)",
-              privileged=True,
+              privileged=True, reset_on_recreate=True,
               marker=("gg-config/gg-config.json"
                       if opts.config_mode == "separate"
                       else "gg-config/gg-config-skipped-merge.json"),
@@ -262,12 +258,9 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
                          "pipeline", "build-assemble",
                          "--work", w]]),
         Stage("assemble", "対象コンテナへ組立", privileged=True,
+              reset_on_recreate=True,
               marker="work/assemble-complete",
-              commands=[[f"{w}/hao-assemble",
-                         "-volgroup", volgroup,
-                         "-container", container,
-                         "-confirm-container", container,
-                         "-esp", esp, kit, f"{w}/work/assemble-local"]]),
+              commands=[assemble_command(opts, work, container)]),
         # After assembly, before first Golden Gate boot: hide each
         # system from the other OpenCore's picker
         # (.contentVisibility, spacebar included), re-apply the
@@ -275,6 +268,7 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
         # standardise the Golden Gate Data volume name.
         Stage("picker", "ピッカー絞り込み・ボリューム名",
               privileged=True,
+              reset_on_recreate=True,
               marker=("picker/picker-applied.json"
                       if opts.config_mode == "separate"
                       else "picker/picker-skipped-merge.json"),
@@ -293,6 +287,7 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
         # enabled, printf flood silenced, GG Data side fixed.
         Stage("boot-profile", "起動プロファイル",
               privileged=True,
+              reset_on_recreate=True,
               marker="boot-profile/boot-profile.json",
               commands=[[sys.executable, "-m", "ggpatcher",
                          "pipeline", "boot-profile",
@@ -300,7 +295,7 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
                          "--partition-name",
                          opts.partition_name]]),
         Stage("assistant-app", "アシスタントApp同梱 (/Applications)",
-              privileged=True,
+              privileged=True, reset_on_recreate=True,
               marker=("assistant-app/assistant.json"
                       if opts.bundle_assistant_app
                       else "assistant-app/assistant-skipped-off.json"),
@@ -312,6 +307,12 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
                         + ([] if opts.bundle_assistant_app
                            else ["--no-bundle"])]),
     ]
+
+
+def reset_stages(opts: Options, work: Path) -> list[Stage]:
+    """Stages recreate must re-run, from the registry."""
+    return [s for s in stage_plan(opts, work)
+            if s.reset_on_recreate]
 
 
 class State:
@@ -337,10 +338,7 @@ class State:
 
 
 def _volgroup_path(work: Path) -> str:
-    volgroups = sorted(work.glob(
-        "store/artifacts/volgroup-*/volgroup"))
-    return str(volgroups[-1]) if volgroups else \
-        f"{work}/work/volgroup"
+    return str(Layout(work).volgroup())
 
 
 def stage_done(stage: Stage, work: Path, state: State) -> bool:
@@ -366,24 +364,6 @@ def emit(stage: str, status: str, detail: str = "") -> None:
     print(f"STAGE {stage} {status} {detail}".rstrip(), flush=True)
 
 
-def sudo_env_for(original_user: str) -> dict[str, str]:
-    """SUDO_USER/SUDO_UID naming the user who authorized elevation.
-
-    hao-assemble's kit ownership check (plan/kit/files) accepts
-    user-owned kit paths under root only when SUDO_UID matches the
-    owner -- the shape a real `sudo` invocation provides. The GUI's
-    osascript administrator elevation sets neither variable, so the
-    assemble stage died with "/Users/<user> belongs to another
-    user" (measured 2026-12-30). Carry the identity explicitly;
-    unknown users yield no override (fail-closed in hao-assemble).
-    """
-    if not original_user:
-        return {}
-    try:
-        uid = pwd.getpwnam(original_user).pw_uid
-    except KeyError:
-        return {}
-    return {"SUDO_USER": original_user, "SUDO_UID": str(uid)}
 
 
 def default_runner(cmd: list[str], as_user: str = "",
@@ -394,11 +374,7 @@ def default_runner(cmd: list[str], as_user: str = "",
         # GUI-bundled core location) explicitly or the dropped
         # stage cannot import ggpatcher (measured 2026-12-30
         # recreate preflight failure).
-        pythonpath = os.environ.get("PYTHONPATH", "")
-        prefix = ["sudo", "-u", as_user, "-H"]
-        if pythonpath:
-            prefix += ["env", f"PYTHONPATH={pythonpath}"]
-        cmd = prefix + cmd
+        cmd = drop_privilege_prefix(as_user) + cmd
     print("   $ " + shlex.join(cmd), flush=True)
     run_env = {**os.environ, **env} if env else None
     if log_path is None:
@@ -735,8 +711,8 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
                  assemble_checker=assemble_preflight,
                  gate_checker=None) -> int:
     """Run (or dry-run) the pipeline. Returns a process exit code."""
-    if is_root is None:
-        is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    root = _is_root() if is_root is None else is_root
+    user = original_user or _original_user()
     stages = stage_plan(opts, work)
     state = State(work)
 
@@ -769,7 +745,7 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
 
     pending_privileged = [s for s in stages if s.privileged
                           and not stage_done(s, work, state)]
-    if pending_privileged and not is_root:
+    if pending_privileged and not root:
         print("REFUSED: 特権段階 ("
               + ", ".join(s.name for s in pending_privileged)
               + ") が残っています。--elevate で開始時に1回だけ"
@@ -806,30 +782,21 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
                 stage = Stage(
                     stage.name, stage.title, privileged=True,
                     marker=stage.marker,
-                    commands=[[f"{work}/hao-assemble",
-                               "-volgroup",
-                               _volgroup_path(work),
-                               "-container", container,
-                               "-confirm-container", container,
-                               "-esp", opts.esp_device,
-                               str(resolve_kit_path(opts, work)),
-                               f"{work}/work/assemble-local"]])
+                    commands=[assemble_command(
+                        opts, work, container)])
         emit(stage.name, "running", stage.title)
         state.set(stage.name, "running")
         rc = 0
         for cmd in stage.commands:
             # Inside the once-elevated run, ordinary stages drop back
             # to the original user; only privileged stages stay root.
-            as_user = original_user if (is_root
-                                        and not stage.privileged) else ""
+            as_user = user if (root
+                               and not stage.privileged) else ""
             # Privileged stages run as root over user-owned trees;
             # name the authorizing user the way sudo would, or
             # hao-assemble's ownership check refuses the kit.
-            env = sudo_env_for(
-                original_user
-                or os.environ.get("GG_ORIGINAL_USER", "")
-                or os.environ.get("SUDO_USER", "")) \
-                if is_root and stage.privileged else {}
+            env = sudo_env_for(user) \
+                if root and stage.privileged else {}
             kwargs: dict = {"as_user": as_user}
             params = inspect.signature(runner).parameters
             if env and "env" in params:
@@ -898,20 +865,22 @@ def clean_kit_junk(kit: Path) -> list[str]:
 # build from scratch). Kit and work artifacts go; Tahoe, the ESP,
 # the toolchain, ESP backups and builder scripts stay, so the
 # pipeline can fetch/build everything again automatically.
+# State/markers first: if deletion is interrupted, no stage may
+# look "done" against artifacts that are already gone.
 FRESH_PURGE_NAMES = (
-    "inputs", "store", "work", "hao-patcher", "hao-runtime",
-    "Linux-Subsystem-for-macOS-ARM-Support", "logs", "downloads",
-    "wifi-alt-cache", "gpu-donor", "testrun", "gui-verify",
+    "pipeline-state.json", "recreate-options.json",
     "assistant-app", "boot-profile", "gg-config", "picker",
-    "refind", "pipeline-state.json", "recreate-options.json",
-    "hao-assemble", "hao-assemble.json",
+    "refind", "inputs", "store", "work", "hao-patcher",
+    "hao-runtime", "Linux-Subsystem-for-macOS-ARM-Support",
+    "logs", "downloads", "wifi-alt-cache", "gpu-donor",
+    "testrun", "gui-verify", "hao-assemble", "hao-assemble.json",
 )
 FRESH_PURGE_GLOBS = ("staging-*", "*.test", "hao-assemble.bak-*",
                      "hao-assemble.json.bak-*")
 
 
 def fresh_purge_plan(work: Path) -> list[Path]:
-    work = work.expanduser()
+    work = Layout.of(work).root
     targets = [work / name for name in FRESH_PURGE_NAMES]
     for pattern in FRESH_PURGE_GLOBS:
         targets += sorted(work.glob(pattern))
@@ -924,30 +893,70 @@ def fresh_purge_plan(work: Path) -> list[Path]:
     return plan
 
 
+def _delete_tree(path: Path, attempts: int = 4) -> None:
+    """rmtree that survives entries reappearing mid-delete.
+
+    Finder/Spotlight can drop .DS_Store back into a folder being
+    deleted; a single rmtree then dies with ENOTEMPTY on the top
+    directory (real machine 2026-12-30: ~/gg-build/work). Rescan
+    and retry; whatever still remains is named in the error."""
+    for attempt in range(attempts):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if attempt == attempts - 1:
+                left = sorted(str(p.relative_to(path))
+                              for p in path.rglob("*"))[:20] \
+                    if path.is_dir() else []
+                raise OSError(
+                    f"{path} を削除できません。残存: "
+                    + (", ".join(left) if left else "(不明)"))
+            time.sleep(0.2)
+
+
 def fresh_purge(work: Path) -> list[Path]:
     """Delete kit/work artifacts under the work root only.
 
-    Refuses anything that is not recognisably our work folder:
-    the root must exist, be named like a build folder or contain
-    pipeline state / a staged kit, and never be /, home, or a
-    volume root. Tahoe volumes are never in scope."""
-    work = work.expanduser().resolve()
+    Refuses anything that is not recognisably our work folder.
+    Tahoe volumes are never in scope.
+
+    Rename-then-delete: every target is first renamed aside
+    (atomic, same filesystem) so a failure mid-delete cannot
+    leave a half-purged tree that later stages mistake for a
+    valid kit/state; the renamed trees are then deleted."""
+    layout = Layout.of(work)
+    root = layout.root
     home = Path.home().resolve()
-    if work in (Path("/"), home) or len(work.parts) < 3:
-        raise ValueError(f"refusing to purge {work}")
-    known = (work / STATE_NAME).exists() or \
-        (work / "work" / "kit-out" / "kit.json").exists() or \
-        "gg-build" in work.name or "goldengate" in work.name.lower()
-    if not work.is_dir() or not known:
+    if root in (Path("/"), home) or len(root.parts) < 3:
+        raise ValueError(f"refusing to purge {root}")
+    known = layout.state.exists() or \
+        (layout.kit / "kit.json").exists() or \
+        "gg-build" in root.name or "goldengate" in root.name.lower()
+    if not root.is_dir() or not known:
         raise ValueError(
-            f"{work} is not a recognised GoldenGate work folder; "
+            f"{root} is not a recognised GoldenGate work folder; "
             "nothing deleted")
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    moved: list[tuple[Path, Path]] = []
+    for target in fresh_purge_plan(root):
+        aside = target.with_name(
+            f"{target.name}.purge-{stamp}")
+        n = 1
+        while aside.exists() or aside.is_symlink():
+            n += 1
+            aside = target.with_name(
+                f"{target.name}.purge-{stamp}-{n}")
+        target.rename(aside)
+        moved.append((target, aside))
     removed = []
-    for target in fresh_purge_plan(work):
-        if target.is_dir() and not target.is_symlink():
-            shutil.rmtree(target)
+    for target, aside in moved:
+        if aside.is_dir() and not aside.is_symlink():
+            _delete_tree(aside)
         else:
-            target.unlink()
+            aside.unlink(missing_ok=True)
         removed.append(target)
     return removed
 
@@ -956,13 +965,12 @@ def assemble_gate(opts: Options, work: Path, esp_borrower=None) -> str:
     """Fail-closed checks immediately before the privileged assembly."""
     from . import esp as esp_mod
     from . import upstream
-    from .cli import kit_supports_partition_target
     kit = resolve_kit_path(opts, work)
     junk = clean_kit_junk(kit)
     if junk:
         print(f"kit内の不要ファイル{len(junk)}件を削除しました "
               f"({junk[0]} 等)。再記録は不要です。", flush=True)
-    if not kit_supports_partition_target(kit):
+    if not upstream.kit_supports_partition_target(kit):
         return ("kitが capabilities.partition_target を宣言して"
                 f"いません (確認したkit: {kit}、宣言ファイル: "
                 f"{kit / 'kit.json'} / "
@@ -1002,28 +1010,6 @@ def assemble_gate(opts: Options, work: Path, esp_borrower=None) -> str:
     return ""
 
 
-def elevation_command(argv: list[str], original_user: str) -> list[str]:
-    """One-shot macOS admin authorization for the whole pipeline.
-
-    The system dialog asks for the admin password once, at the start.
-    The password is entered into macOS's own dialog; this process
-    never sees or stores it.
-    """
-    pythonpath = os.environ.get("PYTHONPATH", "")
-    # osascript elevation is not sudo: it sets no SUDO_USER/SUDO_UID,
-    # which hao-assemble's kit ownership check needs (see
-    # sudo_env_for). Provide them for the whole elevated run.
-    sudo_env = "".join(
-        f"{key}={shlex.quote(value)} "
-        for key, value in sudo_env_for(original_user).items())
-    inner = "GG_ORIGINAL_USER=" + shlex.quote(original_user) + " " \
-        + sudo_env \
-        + (f"PYTHONPATH={shlex.quote(pythonpath)} "
-           if pythonpath else "") \
-        + shlex.join(argv)
-    script = ("do shell script " + json.dumps(inner)
-              + " with administrator privileges")
-    return ["osascript", "-e", script]
 
 
 def maybe_elevate(opts: Options, work: Path,
@@ -1033,7 +1019,7 @@ def maybe_elevate(opts: Options, work: Path,
     Returns an exit code if elevation handled the run, else None to
     continue in-process (already root, or nothing privileged left).
     """
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
+    if _is_root():
         return None
     state = State(work)
     pending = [s for s in stage_plan(opts, work) if s.privileged

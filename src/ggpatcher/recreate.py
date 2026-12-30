@@ -29,13 +29,12 @@ from pathlib import Path
 
 from .container import STORE_RE
 from .options import Options
+from .paths import Layout
 from .plan import MIN_SIZE_GIB
+from .privilege import is_root as _is_root
 
-# Stages whose completion no longer holds after the container is
-# recreated; reset so the pipeline re-runs them (kit, inputs and
-# hao-assemble provenance are reused as-is).
-RESET_STAGES = ("gg-config", "assemble", "picker",
-                "boot-profile", "assistant-app")
+# Reset stages come from the pipeline registry
+# (Stage.reset_on_recreate); no hand-maintained list here.
 
 
 @dataclass
@@ -192,9 +191,7 @@ def run_recreate(opts: Options, work: Path, execute: bool,
     runner = runner or pipeline.default_runner
     plist_reader = plist_reader or pipeline._diskutil_plist
     esp_backuper = esp_backuper or _esp_backup
-    if is_root is None:
-        import os
-        is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    root = _is_root() if is_root is None else is_root
 
     problems = opts.validate()
     if problems:
@@ -237,7 +234,7 @@ def run_recreate(opts: Options, work: Path, execute: bool,
         print("REFUSED: 対象が起動中Tahoeコンテナです。即停止します。",
               file=sys.stderr)
         return 3
-    if not is_root:
+    if not root:
         print("REFUSED: 再生成には管理者権限が必要です。--elevate で"
               "開始時に1回だけ管理者認可してください。",
               file=sys.stderr)
@@ -260,7 +257,7 @@ def run_recreate(opts: Options, work: Path, execute: bool,
             removed = pipeline.fresh_purge(work)
         except (OSError, ValueError) as exc:
             pipeline.emit("recreate", "failed", str(exc))
-            print(f"REFUSED: {exc} 何も削除しません。",
+            print(f"REFUSED: {exc} コンテナは削除していません。",
                   file=sys.stderr)
             return 3
         print(f"fresh: kit/作業成果物{len(removed)}件を削除し、"
@@ -285,18 +282,17 @@ def run_recreate(opts: Options, work: Path, execute: bool,
 
     # Fresh assembly state; the old one is kept aside (script parity:
     # assemble-local -> assemble-local.previous-<timestamp>).
-    local = work / "work" / "assemble-local"
+    layout = Layout(work)
+    local = layout.assemble_local
     if local.exists():
-        local.rename(work / "work"
+        local.rename(layout.build
                      / f"assemble-local.previous-{stamp}")
-    for marker in ("work/assemble-complete",
-                   "picker/picker-applied.json",
-                   "assistant-app/assistant.json",
-                   "gg-config/gg-config.json"):
-        (work / marker).unlink(missing_ok=True)
     state = pipeline.State(work)
-    for name in RESET_STAGES:
-        state.set(name, "pending", "recreate: container recreated")
+    for stage in pipeline.reset_stages(opts, work):
+        if stage.marker:
+            layout.marker(stage.marker).unlink(missing_ok=True)
+        state.set(stage.name, "pending",
+                  "recreate: container recreated")
 
     # Re-identify the fresh placeholder container; numbers may have
     # changed after delete/recreate.

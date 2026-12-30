@@ -68,6 +68,11 @@ def load_declarations(kit: Path) -> dict:
                     data[key] = str(value)
     return data
 
+def kit_supports_partition_target(kit: Path) -> bool:
+    data = load_declarations(kit)
+    return bool(data.get("capabilities", {})
+                .get("partition_target"))
+
 
 def kit_manifest_problems(kit: Path) -> list[str]:
     """Detect a kit.json edited after staging (kit-files.jsonl mismatch).

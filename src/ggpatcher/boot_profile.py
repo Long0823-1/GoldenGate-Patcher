@@ -130,7 +130,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-BOOT_ARGS_GUID = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
+from .oc_config import BOOT_ARGS_GUID, write_plist_if_differs
 
 # Wi-Fi: ForbiddenItlwm/itlwm/AirportItlwm are the Tahoe-proven
 # Intel Wi-Fi stack (not OCLP root patches) and are enabled.
@@ -661,7 +661,7 @@ def write_disabled_plist(data_root: Path, *, minimal: bool = True,
     backup = path.with_name("disabled.plist.ggpatcher-backup")
     if path.is_file() and not backup.exists():
         backup.write_bytes(path.read_bytes())
-    path.write_bytes(plistlib.dumps(new))
+    write_plist_if_differs(path, new)
     return path, changes
 
 
@@ -748,17 +748,6 @@ def copy_kext_files(plan) -> list:
         shutil.copytree(src, dst)
         done.append(bundle)
     return done
-
-
-def bluetooth_kext_files_plan(efi_dir: Path, gg_config: dict,
-                             tahoe_dir: Path):
-    return [item for item in kext_files_plan(efi_dir, gg_config,
-                                             tahoe_dir)
-            if item[0] in BLUETOOTH_KEXTS]
-
-
-def copy_bluetooth_kext_files(plan) -> list:
-    return copy_kext_files(plan)
 
 
 # --- IntelCommpage printf quieting ---------------------------------
@@ -1054,7 +1043,7 @@ def apply_data_side(data_root: Path, *, minimal: bool = True,
         if any(system.get(k) != v for k, v in names.items()):
             system.update(names)
             gg_prefs_path.parent.mkdir(parents=True, exist_ok=True)
-            gg_prefs_path.write_bytes(plistlib.dumps(prefs))
+            write_plist_if_differs(gg_prefs_path, prefs)
             changes.append("ホスト名同一化 (値は非表示)")
     bt_prefs = data_root / "Library/Preferences" \
         / "com.apple.Bluetooth.plist"

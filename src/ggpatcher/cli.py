@@ -17,6 +17,9 @@ from pathlib import Path
 from . import (autodetect, gpu, pipeline, plan as plan_mod,
                preflight, recreate, upstream)
 from .options import Options
+from .paths import Layout, expand
+from .privilege import is_root, original_user
+from .oc_config import write_plist_if_differs
 
 
 def cmd_preflight(args) -> int:
@@ -53,23 +56,67 @@ def cmd_plan(args) -> int:
     return 0 if p.ok else 1
 
 
-def kit_supports_partition_target(kit: Path) -> bool:
-    data = upstream.load_declarations(kit)
-    return bool(data.get("capabilities", {}).get("partition_target"))
+# Re-exported; the one implementation lives in upstream.py
+# (pipeline importing it from cli was the only import cycle).
+kit_supports_partition_target = upstream.kit_supports_partition_target
 
 
 def _options_from(args) -> Options:
     opts = Options.load(args.options) if getattr(args, "options", "") else Options()
-    for field in ("mode", "size_gib", "gpu_family", "kit", "esp_device",
-                  "container", "partition_name", "usb_device", "esp_dir",
-                  "basesystem", "work", "config_mode", "whole_disk",
-                  "tahoe_container", "tahoe_container_gib",
-                  "tahoe_free_gib", "verbose_boot",
-                  "bundle_assistant_app", "assistant_app"):
+    from dataclasses import fields as _fields
+    for field in (f.name for f in _fields(Options)):
         value = getattr(args, field, None)
         if value not in (None, ""):
             setattr(opts, field, value)
     return opts
+
+def _elevated_argv(command: list[str], opts: Options,
+                   work: Path) -> list[str]:
+    """Re-exec argv carrying ALL options as one JSON file.
+
+    Hand-built flag subsets silently dropped fields (fresh_build
+    etc.) across elevation; the options file is the one schema
+    GUI and CLI already share."""
+    options_path = opts.save(work / "elevated-options.json")
+    return [sys.executable, "-m", "ggpatcher", *command,
+            "--options", str(options_path)]
+
+
+# BooleanOptionalAction fields: False must cross elevation as
+# --no-<flag>, unlike store_true flags where False is absence.
+_BOOL_OPTIONAL = {"verbose_boot", "bundle_assistant_app",
+                  "fresh_build", "minimal", "oclp_wifi_bt",
+                  "services", "eric_bt", "gpu_accelerate"}
+
+
+def _reexec_elevated(args, command: list[str], reason: str,
+                     extra: list[str] | None = None) -> int:
+    """Re-run this command elevated, transferring every parsed
+    argument mechanically. Hand-listed flag subsets silently
+    dropped fields across elevation (fresh_build, gpu-accelerate
+    ...); the namespace is the one list."""
+    argv = [sys.executable, "-m", "ggpatcher", *command]
+    for key, value in vars(args).items():
+        if key in ("fn", "elevate") or key.endswith("_command"):
+            continue
+        flag = "--" + key.replace("_", "-")
+        if isinstance(value, bool):
+            if value:
+                argv.append(flag)
+            elif key in _BOOL_OPTIONAL:
+                argv.append("--no-" + key.replace("_", "-"))
+        elif isinstance(value, list):
+            for item in value:
+                argv += [flag, str(item)]
+        elif value not in (None, ""):
+            argv += [flag, str(value)]
+    argv += extra or []
+    print(f"管理者パスワードを1回だけ求めます ({reason})。",
+          flush=True)
+    import subprocess
+    return subprocess.run(
+        pipeline.elevation_command(argv, original_user())
+    ).returncode
 
 
 def assemble_command(opts: Options) -> list[str]:
@@ -195,7 +242,7 @@ def cmd_install(args) -> int:
     # kit field means the staged <work>/work/kit-out, and a kit
     # field naming its parent/work root descends to kit-out
     # (real GUI options 2026-12-30 22:19).
-    work = Path(opts.work or "~/gg-build").expanduser()
+    work = Layout.of(opts.work or None).root
     kit = pipeline.resolve_kit_path(opts, work)
     gate = []
     if not kit_supports_partition_target(kit):
@@ -245,30 +292,21 @@ def cmd_pipeline(args) -> int:
     opts = _options_from(args)
     opts.mode = "partition"
     _autofill(opts)
-    work = Path(opts.work or "~/gg-build").expanduser()
+    work = Layout.of(opts.work or None).root
     if args.pipeline_command == "status":
         return pipeline.run_pipeline(opts, work, execute=False)
     if args.execute and args.elevate:
-        argv = [sys.executable, "-m", "ggpatcher", "pipeline", "run",
-                "--execute",
-                "--confirm-container", args.confirm_container]
-        if args.options:
-            argv += ["--options", args.options]
-        for flag, value in (("--container", opts.container),
-                            ("--esp-device", opts.esp_device),
-                            ("--kit", opts.kit),
-                            ("--work", opts.work),
-                            ("--size-gib", opts.size_gib),
-                            ("--partition-name", opts.partition_name)):
-            if value not in (None, ""):
-                argv += [flag, str(value)]
+        argv = _elevated_argv(
+            ["pipeline", "run", "--execute",
+             "--confirm-container", args.confirm_container],
+            opts, work)
         handled = pipeline.maybe_elevate(opts, work, argv)
         if handled is not None:
             return handled
     return pipeline.run_pipeline(
         opts, work, execute=args.execute,
         confirm_container=args.confirm_container,
-        original_user=os.environ.get("GG_ORIGINAL_USER", ""))
+        original_user=original_user())
 
 
 def cmd_recreate(args) -> int:
@@ -287,50 +325,30 @@ def cmd_recreate(args) -> int:
     if args.size_gib is None and not args.options:
         opts.size_gib = 86
     _autofill(opts)
-    work = Path(opts.work or "~/gg-build").expanduser()
+    work = Layout.of(opts.work or None).root
     if args.recreate_command == "plan" or not args.execute:
         return recreate.run_recreate(opts, work, execute=False)
-    if args.elevate and not (hasattr(os, "geteuid")
-                             and os.geteuid() == 0):
-        argv = [sys.executable, "-m", "ggpatcher", "recreate", "run",
-                "--execute",
-                "--confirm-container", args.confirm_container]
-        if args.options:
-            argv += ["--options", args.options]
-        for flag, value in (("--size-gib", opts.size_gib),
-                            ("--container", opts.container),
-                            ("--esp-device", opts.esp_device),
-                            ("--partition-name", opts.partition_name),
-                            ("--kit", opts.kit),
-                            ("--work", opts.work),
-                            ("--config-mode", opts.config_mode),
-                            ("--gpu-family", opts.gpu_family),
-                            ("--assistant-app", opts.assistant_app)):
-            if value not in (None, ""):
-                argv += [flag, str(value)]
-        if args.verbose_boot is not None:
-            argv.append("--verbose-boot" if args.verbose_boot
-                        else "--no-verbose-boot")
-        if args.bundle_assistant_app is not None:
-            argv.append("--bundle-assistant-app"
-                        if args.bundle_assistant_app
-                        else "--no-bundle-assistant-app")
+    if args.elevate and not is_root():
+        argv = _elevated_argv(
+            ["recreate", "run", "--execute",
+             "--confirm-container", args.confirm_container],
+            opts, work)
         print("管理者パスワードを1回だけ求めます "
               "(GGコンテナ削除・再作成・再組立)。", flush=True)
         import subprocess
         return subprocess.run(pipeline.elevation_command(
-            argv, os.environ.get("USER", ""))).returncode
+            argv, original_user())).returncode
     return recreate.run_recreate(
         opts, work, execute=True,
         confirm_container=args.confirm_container,
-        original_user=os.environ.get("GG_ORIGINAL_USER", ""))
+        original_user=original_user())
 
 
 def cmd_pipeline_fresh(args) -> int:
     """List (dry-run) or delete kit/work artifacts for a fresh
     rebuild. Tahoe is never touched; toolchain, ESP backups and
     builder scripts are kept so the pipeline can rebuild."""
-    work = Path(args.work).expanduser()
+    work = Layout.of(args.work).root
     plan = pipeline.fresh_purge_plan(work)
     for target in plan:
         print(f"削除対象: {target}")
@@ -338,7 +356,7 @@ def cmd_pipeline_fresh(args) -> int:
         print("Dry run. Nothing was deleted. 実行は --execute "
               f"--confirm-work {work}")
         return 0
-    if Path(args.confirm_work).expanduser() != work:
+    if Layout.of(args.confirm_work).root != work:
         print("REFUSED: --confirm-work must repeat the work "
               "folder. Nothing was deleted.", file=sys.stderr)
         return 2
@@ -596,7 +614,7 @@ def cmd_refind(args) -> int:
         print(esp_mod.refind_conf())
         print("Plan only -- nothing was written.")
         return 0
-    efi = Path(args.efi_dir).expanduser()
+    efi = expand(args.efi_dir)
     if not args.execute or not args.confirm:
         print("Dry run. Nothing was written. "
               "Apply with --execute --confirm.")
@@ -610,8 +628,8 @@ def cmd_refind(args) -> int:
                   "(退避ファイルと EFI/refind/ は残置、"
                   "LauncherOption は Disabled のまま)")
             return 0
-        cache = Path(args.cache).expanduser() if args.cache \
-            else Path("~/gg-build/refind").expanduser()
+        cache = expand(args.cache) if args.cache \
+            else Layout.of().refind_cache
         refind_efi = esp_mod.fetch_refind(cache)
         report = esp_mod.install_refind(efi, refind_efi)
     except (OSError, ValueError) as exc:
@@ -637,7 +655,7 @@ def cmd_import_tahoe(args) -> int:
     """
     from . import esp as esp_mod
     from . import import_tahoe
-    efi = Path(args.efi_dir).expanduser()
+    efi = expand(args.efi_dir)
     if not (esp_mod.tahoe_oc_dir(efi) / "config.plist").is_file():
         print(f"REFUSED: Tahoe OpenCore config not found under {efi}",
               file=sys.stderr)
@@ -709,7 +727,7 @@ def cmd_import_tahoe(args) -> int:
         return 2
     try:
         result = import_tahoe.apply_import(
-            efi, plan, inv, Path(args.backup).expanduser())
+            efi, plan, inv, expand(args.backup))
     except (ValueError, FileExistsError, FileNotFoundError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 3
@@ -772,7 +790,7 @@ def cmd_picker(args) -> int:
     """
     import plistlib
     from . import esp as esp_mod
-    efi = Path(args.efi_dir).expanduser()
+    efi = expand(args.efi_dir)
     if not (esp_mod.tahoe_oc_dir(efi) / "config.plist").is_file():
         print(f"REFUSED: Tahoe OpenCore config not found under {efi}",
               file=sys.stderr)
@@ -806,7 +824,7 @@ def cmd_picker(args) -> int:
             ("Golden Gate Recovery", args.gg_recovery, tahoe_id,
              "recovery")):
         if value:
-            volumes.append((label, Path(value).expanduser(),
+            volumes.append((label, expand(value),
                             hide_id, kind))
             print(f"{label}: {hide_id}:Disabled を"
                   ".contentVisibilityへ (他方ピッカーで非表示、"
@@ -820,15 +838,15 @@ def cmd_picker(args) -> int:
               "required to apply.", file=sys.stderr)
         return 2
     try:
-        _backup_esp_tar(efi, Path(args.backup).expanduser())
+        _backup_esp_tar(efi, expand(args.backup))
     except (OSError, FileExistsError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 3
     if tahoe_new != tahoe:
-        tahoe_path.write_bytes(plistlib.dumps(tahoe_new))
+        write_plist_if_differs(tahoe_path, tahoe_new)
         print(f"Tahoe config更新: {tahoe_path}")
     if gg_new is not None:
-        gg_path.write_bytes(plistlib.dumps(gg_new))
+        write_plist_if_differs(gg_path, gg_new)
         print(f"Golden Gate config更新: {gg_path} "
               f"(verbose {'ON' if args.verbose_boot else 'OFF'})")
     problems = []
@@ -965,7 +983,7 @@ def _gpu_donor_resolve(args):
     for line in plan.lines():
         print(f"TahoeドナーGPU driver: {line}")
     staged = getattr(args, "donor_dir", "") or \
-        str(Path("~/gg-build/gpu-donor/staged").expanduser())
+        str(Layout.of().gpu_donor_staged)
     complete = plan.complete
     if staged and Path(staged).is_dir():
         problems = gpu_donor.verify_staged(Path(staged))
@@ -1016,19 +1034,12 @@ def cmd_gpu_donor(args) -> int:
             print("Plan only -- nothing was written. "
                   "--execute でblessする。")
             return 0
-        import os
-        if getattr(args, "elevate", False) and not (
-                hasattr(os, "geteuid") and os.geteuid() == 0):
-            from . import pipeline as pipeline_mod
-            argv = [sys.executable, "-m", "ggpatcher",
-                    "gpu-donor", "rollback",
-                    "--gg-device", device,
-                    "--gg-root", args.gg_root or "",
-                    "--snapshot", target["uuid"], "--execute"]
-            print("管理者パスワードを1回だけ求めます "
-                  "(snapshotロールバック)。", flush=True)
-            return subprocess.run(pipeline_mod.elevation_command(
-                argv, os.environ.get("USER", ""))).returncode
+        if getattr(args, "elevate", False) and not is_root():
+            return _reexec_elevated(
+                args, ["gpu-donor", "rollback"],
+                "snapshotロールバック",
+                extra=["--gg-device", device,
+                       "--snapshot", target["uuid"]])
         mount = args.gg_root or ""
         if not mount:
             print("REFUSED: --gg-root <GG System mount> が必要",
@@ -1051,11 +1062,11 @@ def cmd_gpu_donor(args) -> int:
         print("Plan only -- nothing was written.")
         return 0 if not plan.problems else 3
     dest = Path(args.donor_dir or
-                "~/gg-build/gpu-donor/staged").expanduser()
+                Layout.of().gpu_donor_staged)
     if args.gpu_donor_command == "overlay":
         overlay_root = Path(
             getattr(args, "overlay_root", "") or
-            "~/gg-build/store/patches").expanduser()
+            Layout.of().store_patches)
         try:
             if not (dest / "gpu-donor.json").is_file():
                 gpu_donor.stage_complete_donor_set(
@@ -1072,26 +1083,11 @@ def cmd_gpu_donor(args) -> int:
               "組み込まれる。手作業blessはしない")
         return 0
     if args.gpu_donor_command == "install":
-        import os
-        if getattr(args, "elevate", False) and not (
-                hasattr(os, "geteuid") and os.geteuid() == 0):
-            from . import pipeline as pipeline_mod
-            import subprocess
-            argv = [sys.executable, "-m", "ggpatcher",
-                    "gpu-donor", "install",
-                    "--gpu-donor",
-                    getattr(args, "gpu_donor", "auto") or "auto",
-                    "--tahoe-root", args.tahoe_root or "/",
-                    "--gg-root", args.gg_root]
-            if args.donor_dir:
-                argv += ["--donor-dir", args.donor_dir]
-            if getattr(args, "ipsw_tool", ""):
-                argv += ["--ipsw-tool", args.ipsw_tool]
-            print("管理者パスワードを1回だけ求めます "
-                  "(GG Systemへの組み込み)。", flush=True)
-            return subprocess.run(pipeline_mod.elevation_command(
-                argv, os.environ.get("USER", ""))).returncode
-        gg_root = Path(args.gg_root).expanduser() \
+        if getattr(args, "elevate", False) and not is_root():
+            return _reexec_elevated(
+                args, ["gpu-donor", "install"],
+                "GG Systemへの組み込み")
+        gg_root = expand(args.gg_root) \
             if args.gg_root else None
         if gg_root is None:
             print("REFUSED: --gg-root <GG System mount> が必要",
@@ -1140,7 +1136,7 @@ def cmd_boot_profile(args) -> int:
     """
     import plistlib
     from . import boot_profile, esp as esp_mod
-    efi = Path(args.efi_dir).expanduser()
+    efi = expand(args.efi_dir)
     gg_path = efi / esp_mod.GG_OC_DIR / "config.plist"
     if not gg_path.is_file():
         print(f"REFUSED: Golden Gate config not found: {gg_path}",
@@ -1177,7 +1173,7 @@ def cmd_boot_profile(args) -> int:
     for bundle, _src, _dst, size in bt_plan:
         print(f"  GG Kexts: {bundle} をTahoe構成からコピー "
               f"({size / 1048576:.1f}MiB、ESP空きは自動確保)")
-    data_root = Path(args.gg_data_dir).expanduser() \
+    data_root = expand(args.gg_data_dir) \
         if args.gg_data_dir else None
     if data_root is not None:
         changes = boot_profile.data_side_plan(
@@ -1192,39 +1188,20 @@ def cmd_boot_profile(args) -> int:
         print("Plan only -- nothing was written. "
               "Apply with --execute --confirm --backup <tar>.")
         return 0
-    import os
-    if getattr(args, "elevate", False) and not (
-            hasattr(os, "geteuid") and os.geteuid() == 0):
-        # GG Data side needs root; ask the admin password once
-        # (macOS system dialog, never seen or logged here).
-        from . import pipeline as pipeline_mod
-        argv = [sys.executable, "-m", "ggpatcher", "boot-profile",
-                "apply", "--efi-dir", args.efi_dir,
-                "--execute", "--confirm",
-                "--backup", args.backup,
-                "--minimal" if args.minimal else "--no-minimal",
-                "--oclp-wifi-bt" if oclp else "--no-oclp-wifi-bt",
-                "--services" if args.services else "--no-services",
-                "--wifi-alt", wifi_alt,
-                "--eric-bt" if eric_bt else "--no-eric-bt",
-                "--gpu-donor",
-                getattr(args, "gpu_donor", "auto") or "auto"]
-        if args.gg_data_dir:
-            argv += ["--gg-data-dir", args.gg_data_dir]
-        for uuid in args.exclude_volume_uuid:
-            argv += ["--exclude-volume-uuid", uuid]
-        print("管理者パスワードを1回だけ求めます "
-              "(GG Data側の適用)。", flush=True)
-        import subprocess
-        return subprocess.run(pipeline_mod.elevation_command(
-            argv, os.environ.get("USER", ""))).returncode
+    if getattr(args, "elevate", False) and not is_root():
+        # Resolved values override the raw flags (last wins).
+        return _reexec_elevated(
+            args, ["boot-profile", "apply"], "GG Data側の適用",
+            extra=["--oclp-wifi-bt" if oclp
+                   else "--no-oclp-wifi-bt",
+                   "--wifi-alt", wifi_alt,
+                   "--eric-bt" if eric_bt else "--no-eric-bt"])
     if not args.confirm or not args.backup:
         print("REFUSED: --confirm and --backup <path.tar> are "
               "required to apply.", file=sys.stderr)
         return 2
-    cache_dir = Path(getattr(args, "wifi_cache", "")
-                     or "~/.cache/ggpatcher/wifi-alt") \
-        .expanduser()
+    cache_dir = expand(getattr(args, "wifi_cache", "")
+                       or "~/.cache/ggpatcher/wifi-alt")
     try:
         fetched = _wifi_alt_fetch(wifi_alt, eric_bt, cache_dir)
     except (OSError, ValueError) as exc:
@@ -1232,7 +1209,7 @@ def cmd_boot_profile(args) -> int:
               file=sys.stderr)
         return 3
     try:
-        _backup_esp_tar(efi, Path(args.backup).expanduser())
+        _backup_esp_tar(efi, expand(args.backup))
     except (OSError, FileExistsError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 3
@@ -1241,7 +1218,7 @@ def cmd_boot_profile(args) -> int:
     # (logs/junk/old backups) and copy what fits, network/BT
     # first; what does not fit is disabled and reported.
     if gg_new != gg:
-        gg_path.write_bytes(plistlib.dumps(gg_new))
+        write_plist_if_differs(gg_path, gg_new)
         print(f"Golden Gate config更新: {gg_path}")
     if bt_plan:
         import shutil as _shutil
@@ -1258,7 +1235,7 @@ def cmd_boot_profile(args) -> int:
                 if entry.get("BundlePath") in {
                         b for b, *_x in excluded}:
                     entry["Enabled"] = False
-            gg_path.write_bytes(plistlib.dumps(gg_new))
+            write_plist_if_differs(gg_path, gg_new)
             for bundle, _s, _d, size in excluded:
                 print(f"ESP空き不足のため除外・無効化: {bundle} "
                       f"({size / 1048576:.1f}MiB)")
@@ -1333,7 +1310,7 @@ def cmd_pipeline_boot_profile(args) -> int:
         bt_plan = boot_profile.kext_files_plan(
             efi, gg_new, esp_mod.tahoe_oc_dir(efi))
         if gg_new != gg:
-            gg_path.write_bytes(plistlib.dumps(gg_new))
+            write_plist_if_differs(gg_path, gg_new)
         if bt_plan:
             import shutil as _shutil
             needed = sum(size for *_x, size in bt_plan)
@@ -1350,7 +1327,7 @@ def cmd_pipeline_boot_profile(args) -> int:
                     if entry.get("BundlePath") in {
                             b for b, *_x in excluded}:
                         entry["Enabled"] = False
-                gg_path.write_bytes(plistlib.dumps(gg_new))
+                write_plist_if_differs(gg_path, gg_new)
                 for bundle, _s, _d, size in excluded:
                     record["changes"].append(
                         f"ESP空き不足のため除外・無効化: {bundle} "
@@ -1393,7 +1370,7 @@ def cmd_esp_cleanup(args) -> int:
     """
     import shutil
     from . import esp as esp_mod
-    efi = Path(args.efi_dir).expanduser()
+    efi = expand(args.efi_dir)
     if not efi.is_dir():
         print(f"REFUSED: EFI folder not found: {efi}", file=sys.stderr)
         return 2
@@ -1426,7 +1403,7 @@ def cmd_separate_config(args) -> int:
     """Generate/update OC-GoldenGate from Tahoe's configuration."""
     import shutil
     from . import esp as esp_mod
-    efi = Path(args.efi_dir).expanduser()
+    efi = expand(args.efi_dir)
     tahoe_dir = esp_mod.tahoe_oc_dir(efi)
     if not (tahoe_dir / "config.plist").is_file():
         print(f"REFUSED: Tahoe OpenCore config not found under {efi}",
@@ -1455,7 +1432,7 @@ def cmd_separate_config(args) -> int:
               "required to apply.", file=sys.stderr)
         return 2
     try:
-        _backup_esp_tar(efi, Path(args.backup).expanduser())
+        _backup_esp_tar(efi, expand(args.backup))
         report = esp_mod.install_separate_config(
             efi, args.gpu_family, backup=False,
             verbose_boot=args.verbose_boot, esp_free_bytes=free)
@@ -1489,7 +1466,7 @@ def cmd_assistant_app(args) -> int:
         return 2
     try:
         report = assistant_app.install_assistant_app(
-            Path(args.data_volume_dir).expanduser(), source)
+            expand(args.data_volume_dir), source)
     except (OSError, ValueError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 3
@@ -1552,9 +1529,9 @@ def cmd_pipeline_gg_config(args) -> int:
                  gg_path, gg_new, _rep) = _picker_config_plan(
                      efi, args.verbose_boot)
                 if tahoe_new != tahoe:
-                    _tp.write_bytes(plistlib.dumps(tahoe_new))
+                    write_plist_if_differs(_tp, tahoe_new)
                 if gg_new is not None:
-                    gg_path.write_bytes(plistlib.dumps(gg_new))
+                    write_plist_if_differs(gg_path, gg_new)
                 record = {"existing_tree_kept": True,
                           "verbose_boot": args.verbose_boot}
                 print("GG側OCは既存ツリーを保持し、ピッカー絞り込み/"
@@ -1661,9 +1638,9 @@ def cmd_pipeline_picker(args) -> int:
          gg_path, gg_new, _rep) = _picker_config_plan(
              efi, args.verbose_boot)
         if tahoe_new != tahoe_cfg:
-            tahoe_path.write_bytes(plistlib.dumps(tahoe_new))
+            write_plist_if_differs(tahoe_path, tahoe_new)
         if gg_new is not None:
-            gg_path.write_bytes(plistlib.dumps(gg_new))
+            write_plist_if_differs(gg_path, gg_new)
         record["tahoe_instance_id"] = tahoe_id
     # .contentVisibility in both systems' Preboot/Recovery.
     for group, hide_id, label in (
@@ -1743,7 +1720,7 @@ def cmd_pipeline_assistant_app(args) -> int:
         try:
             report = assistant_app.install_assistant_app(
                 Path(mount), source,
-                owner=os.environ.get("GG_ORIGINAL_USER", ""))
+                owner=original_user())
         except (OSError, ValueError) as exc:
             print(f"REFUSED: アシスタントApp配置に失敗 ({exc})。",
                   file=sys.stderr)
@@ -1862,6 +1839,11 @@ def main(argv=None) -> int:
         parser.add_argument("--assistant-app", default="",
                             help="path to GoldenGatePatcher.app to "
                                  "bundle (default: auto-detect)")
+        parser.add_argument("--fresh-build",
+                            action=argparse.BooleanOptionalAction,
+                            default=None,
+                            help="delete kit/work artifacts and "
+                                 "rebuild from scratch (Tahoe kept)")
 
     i = sub.add_parser("install")
     add_options(i)

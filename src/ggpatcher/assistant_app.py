@@ -28,6 +28,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .paths import expand
+
 APP_NAME = "GoldenGatePatcher.app"
 
 
@@ -60,7 +62,7 @@ def find_assistant_app(explicit: str = "",
     """
     candidates = []
     if explicit:
-        candidates.append(Path(explicit).expanduser())
+        candidates.append(expand(explicit))
     pkg = Path(package_file or __file__).resolve()
     for parent in pkg.parents:
         if parent.name == APP_NAME:

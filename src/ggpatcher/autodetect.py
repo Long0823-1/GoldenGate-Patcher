@@ -22,6 +22,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .paths import Layout
+
 from .container import STORE_RE, find_volume_groups
 from .plan import GIB
 from .recreate import identify_recreate_target
@@ -276,7 +278,7 @@ def detect(apfs_list: dict, disk_list: dict, running_container: str,
         # No kit yet: assign the build output path; the pipeline
         # builds the kit there automatically. Nobody types paths
         # (user decision 2026-12-30).
-        values["kit"] = str(Path(work) / "work" / "kit-out")
+        values["kit"] = str(Layout.of(work).kit)
         result.notes.append(
             "kitは未生成のため、ビルド先 "
             + values["kit"]
@@ -286,10 +288,10 @@ def detect(apfs_list: dict, disk_list: dict, running_container: str,
 
 def kit_candidates(work: Path) -> list[str]:
     """Existing staged kits under the usual work folders."""
-    roots = [work, Path("~/gg-build").expanduser()]
+    roots = [work, Layout.of().root]
     found = []
     for root in roots:
-        kit = root / "work" / "kit-out"
+        kit = Layout(root).kit
         if (kit / "kit.json").is_file() \
                 and str(kit) not in found:
             found.append(str(kit))
@@ -303,7 +305,7 @@ def collect(work: str = "", partition_name: str = "Golden Gate",
     from .pipeline import _diskutil_plist
     from .recreate import _running_container
     reader = plist_reader or _diskutil_plist
-    work_path = Path(work or "~/gg-build").expanduser()
+    work_path = Layout.of(work or None).root
     try:
         apfs_list = reader(["apfs", "list", "-plist"])
         disk_list = reader(["list", "-plist"])

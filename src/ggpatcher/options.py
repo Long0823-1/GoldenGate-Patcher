@@ -109,6 +109,12 @@ class Options:
             raise ValueError(f"unknown options: {sorted(unknown)}")
         return cls(**data)
 
+    def save(self, path: str | Path) -> Path:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self.to_json())
+        return path
+
     @classmethod
     def load(cls, path: str | Path) -> "Options":
         return cls.from_dict(json.loads(Path(path).read_text()))
