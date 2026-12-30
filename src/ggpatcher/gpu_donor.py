@@ -557,10 +557,13 @@ def stage_complete_donor_set(plan: DonorPlan, tahoe_root: Path,
         dst = dest / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
-            shutil.copytree(src, dst, symlinks=True,
-                            dirs_exist_ok=True)
+            # Sealed Tahoe bundles reject metadata copies;
+            # copy file contents only.
+            shutil.copytree(
+                src, dst, symlinks=True, dirs_exist_ok=True,
+                copy_function=lambda a, b: shutil.copyfile(a, b))
         else:
-            shutil.copy2(src, dst)
+            shutil.copyfile(src, dst)
     extracted = extract_cache_binaries(
         plan, tahoe_root, dest, ipsw_tool)
     entries = []
