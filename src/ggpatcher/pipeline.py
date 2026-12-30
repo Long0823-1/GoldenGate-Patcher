@@ -297,7 +297,15 @@ def emit(stage: str, status: str, detail: str = "") -> None:
 def default_runner(cmd: list[str], as_user: str = "",
                    log_path: Path | None = None) -> int:
     if as_user:
-        cmd = ["sudo", "-u", as_user, "-H"] + cmd
+        # sudo strips the environment: carry PYTHONPATH (the
+        # GUI-bundled core location) explicitly or the dropped
+        # stage cannot import ggpatcher (measured 2026-12-30
+        # recreate preflight failure).
+        pythonpath = os.environ.get("PYTHONPATH", "")
+        prefix = ["sudo", "-u", as_user, "-H"]
+        if pythonpath:
+            prefix += ["env", f"PYTHONPATH={pythonpath}"]
+        cmd = prefix + cmd
     print("   $ " + shlex.join(cmd), flush=True)
     if log_path is None:
         return subprocess.run(cmd).returncode
@@ -810,7 +818,10 @@ def elevation_command(argv: list[str], original_user: str) -> list[str]:
     The password is entered into macOS's own dialog; this process
     never sees or stores it.
     """
+    pythonpath = os.environ.get("PYTHONPATH", "")
     inner = "GG_ORIGINAL_USER=" + shlex.quote(original_user) + " " \
+        + (f"PYTHONPATH={shlex.quote(pythonpath)} "
+           if pythonpath else "") \
         + shlex.join(argv)
     script = ("do shell script " + json.dumps(inner)
               + " with administrator privileges")

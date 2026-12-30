@@ -158,3 +158,36 @@ class VpxFixupExcludedTest(unittest.TestCase):
                      esp.slim_oc_files(oc, tahoe)]
             self.assertNotIn("Kexts/VPXFixup.kext", files)
             self.assertIn("Kexts/Lilu.kext", files)
+
+
+class PipelinePythonpathTest(unittest.TestCase):
+    def test_runner_carries_pythonpath_across_sudo(self):
+        import os
+        from unittest import mock
+        from ggpatcher import pipeline
+        seen = {}
+
+        class Proc:
+            returncode = 0
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            return Proc()
+
+        with mock.patch.dict(os.environ,
+                             {"PYTHONPATH": "/app/Resources"}), \
+                mock.patch.object(pipeline.subprocess, "run",
+                                  fake_run):
+            pipeline.default_runner(["python3", "-m", "ggpatcher"],
+                                    as_user="someone")
+        self.assertIn("PYTHONPATH=/app/Resources", seen["cmd"])
+
+    def test_elevation_carries_pythonpath(self):
+        import os
+        from unittest import mock
+        from ggpatcher import pipeline
+        with mock.patch.dict(os.environ,
+                             {"PYTHONPATH": "/app/Resources"}):
+            cmd = pipeline.elevation_command(
+                ["python3", "-m", "ggpatcher"], "someone")
+        self.assertIn("PYTHONPATH=/app/Resources", cmd[-1])
