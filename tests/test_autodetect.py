@@ -129,6 +129,36 @@ class Detect(unittest.TestCase):
         self.assertEqual(d.values["usb_candidates"], ["disk4"])
 
 
+class DiskChoice(unittest.TestCase):
+    def test_candidates_listed_and_choice_honoured(self):
+        other = container("disk3", "disk1s2", [
+            vol("Golden Gate - Data", "Data")], 120_000_000_000)
+        disks = {"AllDisksAndPartitions":
+                 DISKS["AllDisksAndPartitions"] + [
+                     {"DeviceIdentifier": "disk1", "Partitions": [
+                         {"DeviceIdentifier": "disk1s1",
+                          "Content": "EFI", "VolumeName": "EFI",
+                          "MountPoint": "/Volumes/EFI2"}]}]}
+        d = autodetect.detect(
+            {"Containers": [TAHOE, GG, other]}, disks, "disk2",
+            kit_candidates=[], work="/Users/x/gg-build",
+            selected_container="disk3")
+        self.assertEqual(
+            [c["container"] for c in d.values["gg_candidates"]],
+            ["disk1", "disk3"])
+        self.assertEqual(d.values["container"], "disk3")
+        # ESP follows the chosen disk.
+        self.assertEqual(d.values["esp_device"], "disk1s1")
+
+    def test_unknown_choice_refused(self):
+        d = autodetect.detect(
+            {"Containers": [TAHOE, GG]}, DISKS, "disk2",
+            kit_candidates=[], work="/Users/x/gg-build",
+            selected_container="disk9")
+        self.assertNotIn("container", d.values)
+        self.assertFalse(d.ok)
+
+
 class FillOptions(unittest.TestCase):
     def test_fills_empty_only(self):
         opts = Options(container="disk9")

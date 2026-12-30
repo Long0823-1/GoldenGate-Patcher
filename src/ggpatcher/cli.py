@@ -139,7 +139,8 @@ def cmd_autodetect(args) -> int:
     """Read-only auto-selection of container/ESP/kit/work."""
     detection = autodetect.collect(
         work=args.work, partition_name=args.partition_name,
-        size_gib=args.size_gib)
+        size_gib=args.size_gib,
+        selected_container=getattr(args, "container", ""))
     if args.json:
         print(json.dumps(detection.to_dict(), indent=1,
                          ensure_ascii=False))
@@ -334,10 +335,32 @@ def cmd_pipeline_stage_kit(args) -> int:
     kit = Path(args.kit)
     manifest = kit / "kit.json"
     if not manifest.exists():
-        print(f"REFUSED: staged kit not found: {manifest}. "
-              "stage-kit本体 (hao-patcher plan/kit) の出力が"
-              "必要です。", file=sys.stderr)
-        return 3
+        # Kit auto-fetch/build (user decision 2026-12-30): inputs
+        # are fetched by fetch-inputs; the kit itself is built by
+        # the work folder's stage-kit-local builder when present
+        # (the verified real-machine builder). Nobody supplies a
+        # kit path by hand.
+        import subprocess
+        work = Path(args.work)
+        builder = work / "stage-kit-local"
+        if builder.is_file():
+            print(f"kit未生成のため自動ビルドします: {builder}",
+                  flush=True)
+            cmd = [str(builder)] if builder.stat().st_mode & 0o111 \
+                else [sys.executable, str(builder)]
+            rc = subprocess.run(cmd).returncode
+            if rc != 0 or not manifest.exists():
+                print(f"REFUSED: kit自動ビルドに失敗しました "
+                      f"(rc={rc}, {manifest} がありません)。",
+                      file=sys.stderr)
+                return 3
+        else:
+            print(f"REFUSED: staged kit not found: {manifest}. "
+                  f"自動ビルド用 {builder} もありません。"
+                  "fetch-inputs/made-on-mac/payload/kc-link "
+                  "段階の完了後に再実行してください。",
+                  file=sys.stderr)
+            return 3
     # Carrier hash format is checked at staging time, not discovered
     # at the recipes layer after the System copy (2026-12-30).
     problems = upstream.kit_manifest_problems(kit)
@@ -2200,6 +2223,9 @@ def main(argv=None) -> int:
     ad.add_argument("--work", default="")
     ad.add_argument("--partition-name", default="Golden Gate")
     ad.add_argument("--size-gib", type=int, default=86)
+    ad.add_argument("--container", default="",
+                    help="install-disk choice when several "
+                         "Golden Gate candidates exist")
     ad.add_argument("--json", action="store_true")
     ad.set_defaults(fn=cmd_autodetect)
 

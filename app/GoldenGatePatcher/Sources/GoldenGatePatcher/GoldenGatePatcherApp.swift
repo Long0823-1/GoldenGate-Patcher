@@ -93,6 +93,21 @@ struct Detection: Decodable {
         var runningContainer: String?
         var ggSizeGB: Double?
         var usbCandidates: [String]?
+        var basesystem: String?
+        struct Candidate: Decodable, Identifiable {
+            var container: String
+            var store: String
+            var wholeDisk: String
+            var sizeGB: Double
+            var volumes: [String]
+            var id: String { container }
+            enum CodingKeys: String, CodingKey {
+                case container, store, volumes
+                case wholeDisk = "whole_disk"
+                case sizeGB = "size_gb"
+            }
+        }
+        var ggCandidates: [Candidate]?
 
         enum CodingKeys: String, CodingKey {
             case container
@@ -109,6 +124,8 @@ struct Detection: Decodable {
             case runningContainer = "running_container"
             case ggSizeGB = "gg_size_gb"
             case usbCandidates = "usb_candidates"
+            case basesystem
+            case ggCandidates = "gg_candidates"
         }
     }
     var values: Values
@@ -202,10 +219,6 @@ struct ContentView: View {
     @State private var confirmUSB = false
     @State private var confirmRecreate = false
     @State private var showMaintenance = false
-    @State private var pickingKit = false
-    @State private var pickingWork = false
-    @State private var pickingESPDir = false
-    @State private var pickingBaseSystem = false
     @State private var stageStates: [String: String] = [:]
     @State private var completion = ""
     @State private var recreateSizeGiB = 86
@@ -265,30 +278,9 @@ struct ContentView: View {
             MaintenanceView(options: $options, output: $output,
                             running: $running)
         }
-        .fileImporter(isPresented: $pickingKit,
-                      allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result {
-                options.kit = url.path
-            }
         }
-        .fileImporter(isPresented: $pickingWork,
-                      allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result {
-                options.work = url.path
-                detect(force: true)
-            }
         }
-        .fileImporter(isPresented: $pickingESPDir,
-                      allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result {
-                options.espDir = url.path
-            }
         }
-        .fileImporter(isPresented: $pickingBaseSystem,
-                      allowedContentTypes: [.data]) { result in
-            if case .success(let url) = result {
-                options.basesystem = url.path
-            }
         }
         .confirmationDialog(
             "Golden Gate をインストールしますか？",
@@ -463,17 +455,30 @@ struct ContentView: View {
                               systemImage: "externaldrive.badge.xmark")
                             .foregroundStyle(.orange)
                     }
-                    HStack {
-                        DetectRow(label: "EFIフォルダ",
-                                  value: options.espDir)
-                        Button("選択…") { pickingESPDir = true }
-                    }
-                    HStack {
-                        DetectRow(label: "BaseSystem.dmg",
-                                  value: options.basesystem)
-                        Button("選択…") { pickingBaseSystem = true }
-                    }
+                    DetectRow(label: "EFIフォルダ (自動)",
+                              value: options.espDir)
+                    DetectRow(label: "BaseSystem.dmg (自動取得)",
+                              value: options.basesystem)
                 } else {
+                    // The one meaningful choice: which disk to
+                    // install into. Capacity is chosen next step;
+                    // everything else is automatic.
+                    if let candidates = detection?.values
+                        .ggCandidates, candidates.count > 1 {
+                        Picker("インストール先ディスク",
+                               selection: $options.container) {
+                            Text("選択してください").tag("")
+                            ForEach(candidates) { candidate in
+                                Text("\(candidate.wholeDisk) "
+                                     + "(\(candidate.container), "
+                                     + "\(Int(candidate.sizeGB))GB)")
+                                    .tag(candidate.container)
+                            }
+                        }
+                        .onChange(of: options.container) { _ in
+                            detect(force: true)
+                        }
+                    }
                     DetectRow(
                         label: "対象コンテナ (Golden Gate)",
                         value: options.container)
@@ -524,15 +529,10 @@ struct ContentView: View {
         // come from auto-detection, folders from the picker.
         DisclosureGroup("詳細 (自動検出値の確認)") {
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    DetectRow(label: "kitパス", value: options.kit)
-                    Button("選択…") { pickingKit = true }
-                }
-                HStack {
-                    DetectRow(label: "作業フォルダ",
-                              value: options.work)
-                    Button("選択…") { pickingWork = true }
-                }
+                DetectRow(label: "kit (自動取得・ビルド)",
+                          value: options.kit)
+                DetectRow(label: "作業フォルダ (自動)",
+                          value: options.work)
                 if !isUSB {
                     DetectRow(label: "パーティション名",
                               value: options.partitionName)
@@ -573,21 +573,11 @@ struct ContentView: View {
                     get: { Double(options.sizeGiB) },
                     set: { options.sizeGiB = Int($0) }),
                     in: 60...200, step: 10)
-                Picker("config.plist方式",
-                       selection: $options.configMode) {
-                    Text("分離 (推奨)").tag("separate")
-                    Text("マージ").tag("merge")
-                }
-                Picker("GPUパック", selection: $options.gpuFamily) {
-                    ForEach(gpuFamilies, id: \.self) { family in
-                        Text(family == "auto" ? "自動判定" : family)
-                            .tag(family)
-                    }
-                }
-                Toggle("初回起動はverbose (-v)（起動確認後に外せます）",
-                       isOn: $options.verboseBoot)
-                Toggle("Golden Gate側にアシスタントAppを同梱",
-                       isOn: $options.bundleAssistantApp)
+                Text("config方式 (分離)・GPU判定・初回verbose・"
+                     + "アシスタントApp同梱・kit取得/ビルドは"
+                     + "すべて自動 (標準動作) です。選ぶのは"
+                     + "インストール先ディスクと容量だけです。")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             .glassCard()
             if !isUSB {
@@ -838,6 +828,7 @@ struct ContentView: View {
         guard !detecting else { return }
         detecting = true
         runCoreCapture(["autodetect", "--json",
+                        "--container", options.container,
                         "--work", options.work,
                         "--partition-name", options.partitionName,
                         "--size-gib", String(recreateSizeGiB)]) { text in
@@ -862,6 +853,8 @@ struct ContentView: View {
             fill(\.kit, v.kit)
             fill(\.work, v.work)
             fill(\.tahoeContainer, v.tahoeContainer)
+            fill(\.espDir, v.efiDir)
+            fill(\.basesystem, v.basesystem)
             if let whole = v.wholeDisk,
                force || options.wholeDisk == "disk0" {
                 options.wholeDisk = whole

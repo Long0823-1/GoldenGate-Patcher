@@ -30,7 +30,8 @@ from .recreate import identify_recreate_target
 FIELDS = ("container", "esp_device", "kit", "work", "whole_disk",
           "tahoe_container", "tahoe_container_gib", "tahoe_free_gib",
           "efi_dir", "gg_data_dir", "gg_system_dir", "gg_device",
-          "running_container", "gg_size_gb", "usb_candidates")
+          "running_container", "gg_size_gb", "usb_candidates",
+          "gg_candidates", "basesystem")
 
 
 @dataclass
@@ -97,10 +98,41 @@ def _esp_candidates(disk_list: dict, whole_disk: str) -> list[dict]:
     return found
 
 
+def gg_candidates(apfs_list: dict, running_container: str,
+                  partition_name: str = "Golden Gate",
+                  size_gib: int = 86) -> list[dict]:
+    """Every container recognisable as Golden Gate, for the
+    install-disk choice. The running Tahoe container is never
+    a candidate."""
+    found = []
+    for container in apfs_list.get("Containers") or []:
+        ref = container.get("ContainerReference", "")
+        if not ref or ref == running_container:
+            continue
+        stores = container.get("PhysicalStores") or []
+        if len(stores) != 1:
+            continue
+        names = [v.get("Name", "")
+                 for v in container.get("Volumes") or []]
+        if f"{partition_name} - Data" not in names \
+                and names != [partition_name]:
+            continue
+        store = str(stores[0].get("DeviceIdentifier") or "")
+        match = STORE_RE.fullmatch(store)
+        found.append({
+            "container": ref, "store": store,
+            "whole_disk": match.group(1) if match else "",
+            "size_gb": round(int(container.get(
+                "CapacityCeiling") or 0) / 1e9, 1),
+            "volumes": names})
+    return found
+
+
 def detect(apfs_list: dict, disk_list: dict, running_container: str,
            kit_candidates: list[str] | None = None,
            work: str = "", partition_name: str = "Golden Gate",
-           size_gib: int = 86) -> Detection:
+           size_gib: int = 86,
+           selected_container: str = "") -> Detection:
     """Pure detection over diskutil-shaped data. Fail-closed."""
     result = Detection()
     values = result.values
@@ -141,9 +173,32 @@ def detect(apfs_list: dict, disk_list: dict, running_container: str,
     # Golden Gate target: the same identification recreate uses
     # (Data name / placeholder / unrenamed five-volume shape,
     # never the running container, ambiguity refused).
-    target = identify_recreate_target(apfs_list, running_container,
-                                      partition_name, size_gib)
-    if target.ok:
+    candidates = gg_candidates(apfs_list, running_container,
+                               partition_name, size_gib)
+    values["gg_candidates"] = candidates
+    if selected_container and any(
+            c["container"] == selected_container
+            for c in candidates):
+        # The one meaningful choice: which disk/container to
+        # install into. Everything else is auto-detected.
+        chosen = next(c for c in candidates
+                      if c["container"] == selected_container)
+        values["container"] = chosen["container"]
+        values["gg_size_gb"] = chosen["size_gb"]
+        result.notes.append(
+            f"インストール先として {chosen['container']} "
+            f"({chosen['whole_disk']}, {chosen['size_gb']}GB) "
+            "を選択しました。")
+        target = None
+    elif selected_container:
+        result.problems.append(
+            f"選択された {selected_container} はGolden Gate候補"
+            "にありません。自動選択しません。")
+        target = None
+    else:
+        target = identify_recreate_target(
+            apfs_list, running_container, partition_name, size_gib)
+    if target is not None and target.ok:
         if target.whole_disk != values["whole_disk"]:
             result.problems.append(
                 f"Golden Gate候補 {target.container} はTahoeと"
@@ -158,11 +213,17 @@ def detect(apfs_list: dict, disk_list: dict, running_container: str,
                 f"対象は {target.container} "
                 f"(store {target.store}、volumes: "
                 + ", ".join(target.volume_names) + ")")
-    else:
+    elif target is not None:
         result.problems.extend(target.refusals)
 
     # ESP: exactly one EFI partition on Tahoe's disk, or none.
-    esps = _esp_candidates(disk_list, values["whole_disk"])
+    esp_disk = values["whole_disk"]
+    chosen = next((c for c in values.get("gg_candidates") or []
+                   if c["container"] == values.get("container")),
+                  None)
+    if chosen and chosen["whole_disk"]:
+        esp_disk = chosen["whole_disk"]
+    esps = _esp_candidates(disk_list, esp_disk)
     if len(esps) == 1:
         esp = esps[0]
         values["esp_device"] = str(esp.get("DeviceIdentifier") or "")
@@ -171,7 +232,7 @@ def detect(apfs_list: dict, disk_list: dict, running_container: str,
             values["efi_dir"] = str(Path(mount) / "EFI")
     elif not esps:
         result.problems.append(
-            f"{values['whole_disk']} にEFIパーティションが"
+            f"{esp_disk} にEFIパーティションが"
             "見つかりません。ESPは自動選択しません。")
     else:
         names = ", ".join(str(p.get("DeviceIdentifier"))
@@ -236,7 +297,8 @@ def kit_candidates(work: Path) -> list[str]:
 
 
 def collect(work: str = "", partition_name: str = "Golden Gate",
-            size_gib: int = 86, plist_reader=None) -> Detection:
+            size_gib: int = 86, plist_reader=None,
+            selected_container: str = "") -> Detection:
     """Live read-only detection via diskutil. Never writes."""
     from .pipeline import _diskutil_plist
     from .recreate import _running_container
@@ -257,8 +319,16 @@ def collect(work: str = "", partition_name: str = "Golden Gate",
                     kit_candidates=kit_candidates(work_path),
                     work=str(work_path),
                     partition_name=partition_name,
-                    size_gib=size_gib)
+                    size_gib=size_gib,
+                    selected_container=selected_container)
     # EFI folder only when it really exists on the mounted ESP.
+    # BaseSystem.dmg for the USB installer: found, never typed.
+    for root in (work_path / "inputs", work_path):
+        hits = sorted(root.glob("**/BaseSystem.dmg")) \
+            if root.is_dir() else []
+        if len(hits) == 1:
+            result.values["basesystem"] = str(hits[0])
+            break
     efi_dir = result.values.get("efi_dir", "")
     if efi_dir and not Path(efi_dir).is_dir():
         del result.values["efi_dir"]
