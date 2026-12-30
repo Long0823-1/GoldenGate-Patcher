@@ -12,6 +12,34 @@ def opts():
                    work="/tmp/gg-test")
 
 
+def add_carrier(kit, form="producer"):
+    """Stage a codeid_carrier input the way the kit holds it."""
+    import hashlib
+    carrier = (kit / "hooks" / "01-golden-gate-userspace" / "inputs"
+               / "codeid_carrier")
+    carrier.mkdir(parents=True, exist_ok=True)
+    bodies = {"carrier.o": b"carrier-object",
+              "libhao_codeid.a": b"codeid-archive"}
+    hashes = {}
+    for name, body in bodies.items():
+        (carrier / name).write_bytes(body)
+        hashes[name] = hashlib.sha256(body).hexdigest()
+    if form == "producer":
+        record = {"carrier_o": hashes["carrier.o"],
+                  "hao_runtime": {
+                      "commit": "0" * 40,
+                      "libhao_codeid_a": hashes["libhao_codeid.a"]}}
+    elif form == "outputs":
+        record = {"outputs": dict(hashes)}
+    elif form == "none":
+        record = {"commit": "0" * 40}
+    elif form == "mismatch":
+        record = {"carrier_o": "0" * 64,
+                  "hao_runtime": {"libhao_codeid_a": "1" * 64}}
+    (carrier / "build.json").write_text(json.dumps(record))
+    return carrier
+
+
 class StagePlanTest(unittest.TestCase):
     def test_stage_order_and_privilege(self):
         stages = pipeline.stage_plan(opts(), Path("/tmp/gg-test"))
@@ -241,9 +269,36 @@ def resume_fixture(target="disk1", running="disk2"):
         {"ContainerReference": target,
          "CapacityCeiling": 80 * gib, "CapacityFree": 30 * gib,
          "PhysicalStores": [{"DeviceIdentifier": "disk0s5"}],
-         "Volumes": [{"Name": f"vol-{r}", "Roles": [r]}
-                     for r in roles]},
+         "Volumes": [{"Name": f"vol-{r}", "Roles": [r],
+                      "DeviceIdentifier": f"{target}s{i + 1}",
+                      "APFSVolumeUUID": f"UUID-{r}"}
+                     for i, r in enumerate(roles)]},
     ]}
+
+
+def write_build_record(work, group_uuid="UUID-Data",
+                       esp="disk0s2", aside=False):
+    """The failed run's build.json: group-volumes done, recipes failed."""
+    folder = work / "work" / "local" / (
+        "work.previous-20261230-120000" if aside else "work")
+    folder.mkdir(parents=True, exist_ok=True)
+    done = ["layout", "golden-system", "group-volumes",
+            "golden-finalize", "boot-and-esp", "hardware"]
+    record = {
+        "status": "failed",
+        "configuration": {"container": "disk9",
+                          "confirm_container": "disk9",
+                          "esp_partition": esp},
+        "target": {"kind": "container"},
+        "group_uuid": group_uuid,
+        "volumes": {"system": "disk9s1", "data": "disk9s2",
+                    "preboot": "disk9s3", "recovery": "disk9s4",
+                    "vm": "disk9s5", "esp": esp},
+        "steps": [{"name": name, "complete": True} for name in done]
+        + [{"name": "recipes", "complete": False}],
+    }
+    (folder / "build.json").write_text(json.dumps(record))
+    return folder
 
 
 class ResumeTargetTest(unittest.TestCase):
@@ -260,17 +315,87 @@ class ResumeTargetTest(unittest.TestCase):
             fixture, "disk2", 80)
         self.assertEqual(container, "")
 
-    def test_preflight_accepts_resume_shape(self):
+    def _reader(self, fixture):
         def reader(args):
             if args[:2] == ["apfs", "list"]:
-                return resume_fixture()
+                return fixture
             if args[-1] == "/":
                 return {"APFSContainerReference": "disk2"}
             return {"Content": "EFI", "FilesystemType": "msdos",
                     "VolumeName": "EFI"}
-        container, error = pipeline.assemble_preflight(
-            opts(), plist_reader=reader)
-        self.assertEqual((container, error), ("disk1", ""))
+        return reader
+
+    def test_preflight_accepts_resume_shape(self):
+        # group-volumes complete, recipes failed (2026-12-30 state),
+        # container renumbered disk9 -> disk1 since the record.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_build_record(work)
+            container, error = pipeline.assemble_preflight(
+                opts(), work,
+                plist_reader=self._reader(resume_fixture()))
+            self.assertEqual((container, error), ("disk1", ""))
+
+    def test_resume_record_moved_aside_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_build_record(work, aside=True)
+            container, error = pipeline.assemble_preflight(
+                opts(), work,
+                plist_reader=self._reader(resume_fixture()))
+            self.assertEqual((container, error), ("disk1", ""))
+
+    def test_unrelated_os_container_refused(self):
+        # Five OS volumes but no build.json: not our failed run.
+        with tempfile.TemporaryDirectory() as tmp:
+            container, error = pipeline.assemble_preflight(
+                opts(), Path(tmp),
+                plist_reader=self._reader(resume_fixture()))
+            self.assertEqual(container, "")
+            self.assertIn("build.json", error)
+
+    def test_record_group_mismatch_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_build_record(work, group_uuid="UUID-OTHER")
+            container, error = pipeline.assemble_preflight(
+                opts(), work,
+                plist_reader=self._reader(resume_fixture()))
+            self.assertEqual(container, "")
+            self.assertIn("照合できません", error)
+
+    def test_ambiguous_resume_candidates_refused(self):
+        fixture = resume_fixture()
+        twin = json.loads(json.dumps(fixture["Containers"][1]))
+        twin["ContainerReference"] = "disk3"
+        fixture["Containers"].append(twin)
+        container, error = pipeline.identify_resume_target(
+            fixture, "disk2", 80)
+        self.assertEqual(container, "")
+        self.assertIn("複数", error)
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write_build_record(work)
+            container, error = pipeline.assemble_preflight(
+                opts(), work, plist_reader=self._reader(fixture))
+            self.assertEqual(container, "")
+            self.assertIn("複数", error)
+
+    def test_tahoe_container_never_resume_candidate(self):
+        # Running container holds five OS volumes; the only other
+        # container is not a resume shape either.
+        fixture = resume_fixture(target="disk2", running="disk1")
+        container, _ = pipeline.identify_resume_target(
+            fixture, "disk2", 80)
+        self.assertEqual(container, "")
+
+    def test_decimal_gb_container_not_excluded(self):
+        # 86.0GB decimal ceiling with size_gib=86 (diskutil display).
+        fixture = resume_fixture()
+        fixture["Containers"][1]["CapacityCeiling"] = 86 * 1000 ** 3
+        container, kind = pipeline.identify_resume_target(
+            fixture, "disk2", 86)
+        self.assertEqual((container, kind), ("disk1", "resume"))
 
     def test_validate_container_resume_refuses_wrong_roles(self):
         from ggpatcher.container import validate_container
@@ -292,6 +417,7 @@ class AssembleRunTest(unittest.TestCase):
             kit = work / "work" / "kit"
             kit.mkdir(parents=True)
             pins = upstream.load_pins()
+            add_carrier(kit)
             (kit / "kit.json").write_text(json.dumps({
                 "capabilities": {"partition_target": True},
                 "hao_runtime_commit":
@@ -367,6 +493,7 @@ class StageKitDeclarationsTest(unittest.TestCase):
         (kit / "kit-files.jsonl").write_text(json.dumps(
             {"path": "kit.json", "type": "file", "mode": 420,
              "sha256": digest}) + "\n")
+        add_carrier(kit)
         return kit
 
     def test_stage_kit_writes_sidecar_and_leaves_kit_untouched(self):
@@ -478,3 +605,68 @@ class AssembleBinaryGateTest(unittest.TestCase):
         self.assertTrue(any("checkout --detach "
                             + self.pins["hao-runtime"]["commit"] in c
                             for c in flat))
+
+
+class CarrierGateTest(unittest.TestCase):
+    """codeid_carrier build.json hash format, checked before assembly
+    (2026-12-30 fifth failure: outputs form died at recipes)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.kit = Path(self.tmp.name) / "kit"
+        self.kit.mkdir()
+        (self.kit / "kit.json").write_text("{}")
+        from ggpatcher import upstream
+        self.upstream = upstream
+        self.pins = upstream.load_pins()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_producer_form_accepted(self):
+        add_carrier(self.kit, "producer")
+        self.assertEqual(
+            self.upstream.kit_carrier_problems(self.kit, self.pins),
+            [])
+
+    def test_outputs_form_refused_until_pin_accepts_it(self):
+        add_carrier(self.kit, "outputs")
+        problems = self.upstream.kit_carrier_problems(
+            self.kit, self.pins)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("outputs", problems[0])
+        self.assertIn("producer形式", problems[0])
+        # Once the pinned hao-patcher accepts both forms, the same
+        # existing kit is usable without re-staging.
+        pins = json.loads(json.dumps(self.pins))
+        pins["hao-patcher"]["carrier_outputs_form_accepted"] = True
+        self.assertEqual(
+            self.upstream.kit_carrier_problems(self.kit, pins), [])
+
+    def test_missing_hashes_refused(self):
+        add_carrier(self.kit, "none")
+        problems = self.upstream.kit_carrier_problems(
+            self.kit, self.pins)
+        self.assertTrue(any("記録されていません" in p
+                            for p in problems))
+
+    def test_hash_mismatch_refused(self):
+        add_carrier(self.kit, "mismatch")
+        problems = self.upstream.kit_carrier_problems(
+            self.kit, self.pins)
+        self.assertTrue(any("一致しません" in p for p in problems))
+
+    def test_no_carrier_refused(self):
+        problems = self.upstream.kit_carrier_problems(
+            self.kit, self.pins)
+        self.assertTrue(any("codeid_carrier" in p for p in problems))
+
+    def test_stage_kit_refuses_outputs_form(self):
+        from types import SimpleNamespace
+        from ggpatcher import cli
+        add_carrier(self.kit, "outputs")
+        rc = cli.cmd_pipeline_stage_kit(
+            SimpleNamespace(kit=str(self.kit), work=self.tmp.name))
+        self.assertEqual(rc, 3)
+        self.assertFalse(
+            self.upstream.declarations_path(self.kit).exists())

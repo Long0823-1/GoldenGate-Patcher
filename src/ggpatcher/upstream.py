@@ -146,6 +146,174 @@ def kit_commit_problems(kit: Path, pins: dict) -> list[str]:
     return problems
 
 
+CARRIER_FILES = ("carrier.o", "libhao_codeid.a")
+
+
+def _carrier_dirs(kit: Path) -> list[Path]:
+    """Every inputs/codeid_carrier folder staged into the kit.
+
+    The kit-files.jsonl listing is authoritative (and avoids walking
+    a multi-GB kit); without it, walk the tree. A recipe's carrier may
+    be cloned into several step folders -- all of them are checked.
+    """
+    dirs: list[Path] = []
+    listing = kit / "kit-files.jsonl"
+    if listing.is_file():
+        try:
+            with listing.open() as fh:
+                for line in fh:
+                    if "codeid_carrier" not in line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    path = str(entry.get("path") or "")
+                    marker = "inputs/codeid_carrier/"
+                    if marker in path:
+                        rel = path.split(marker)[0] + \
+                            "inputs/codeid_carrier"
+                        candidate = kit / rel
+                        if candidate not in dirs:
+                            dirs.append(candidate)
+        except OSError:
+            dirs = []
+    if dirs:
+        return dirs
+    import os
+    for root, subdirs, _files in os.walk(kit):
+        if Path(root).name == "inputs" and \
+                "codeid_carrier" in subdirs:
+            dirs.append(Path(root) / "codeid_carrier")
+    return dirs
+
+
+def _recorded_hash(value) -> str:
+    if isinstance(value, str):
+        return value.strip().lower()
+    if isinstance(value, dict):
+        return str(value.get("sha256") or "").strip().lower()
+    return ""
+
+
+def kit_carrier_problems(kit: Path, pins: dict | None = None) -> list[str]:
+    """Pre-check the code identity carrier before assembly starts.
+
+    2026-12-30 real run, fifth failure: recipes/golden-gate-userspace
+    died deep into assembly because the locally generated carrier's
+    build.json recorded its hashes as outputs{carrier.o,
+    libhao_codeid.a}, while hao's carrier loader only read the
+    producer form (carrier_o + hao_runtime.libhao_codeid_a, as
+    intel/shims/codeid/codeid writes it). Catch that here, at
+    stage-kit / assemble-gate time, with the reason -- not after the
+    System copy. Hashes must be recorded, well-formed and match the
+    staged objects. The outputs form is accepted only once the
+    pinned hao-patcher accepts it too
+    (carrier_outputs_form_accepted in upstream-pins.json); flipping
+    that flag together with the pin makes an existing kit usable
+    without re-staging. This repo never generates the carrier itself;
+    a locally generated carrier must be produced by hao's producer
+    so build.json carries the producer form.
+    """
+    if pins is None:
+        try:
+            pins = load_pins()
+        except (OSError, ValueError):
+            pins = {}
+    outputs_accepted = bool(
+        pins.get("hao-patcher", {}).get(
+            "carrier_outputs_form_accepted"))
+    dirs = _carrier_dirs(kit)
+    if not dirs:
+        return ["kit内に inputs/codeid_carrier が見つかりません。"
+                "golden-gate-userspace recipe が組立途中で失敗する"
+                "ため、組立前に停止します (kit再stagingが必要)。"]
+    problems: list[str] = []
+    for carrier in dirs:
+        label = carrier.relative_to(kit) \
+            if carrier.is_relative_to(kit) else carrier
+        missing = [name for name in CARRIER_FILES + ("build.json",)
+                   if not (carrier / name).is_file()]
+        if missing:
+            problems.append(
+                f"{label}: {', '.join(missing)} がありません。"
+                "組立前に停止します。")
+            continue
+        try:
+            record = json.loads((carrier / "build.json").read_text())
+        except (OSError, ValueError):
+            problems.append(
+                f"{label}/build.json を読めません。組立前に停止します。")
+            continue
+        if not isinstance(record, dict):
+            problems.append(
+                f"{label}/build.json がオブジェクトではありません。"
+                "組立前に停止します。")
+            continue
+        actual = {name: hashlib.sha256(
+            (carrier / name).read_bytes()).hexdigest()
+            for name in CARRIER_FILES}
+        runtime = record.get("hao_runtime")
+        producer = {
+            "carrier.o": _recorded_hash(record.get("carrier_o")),
+            "libhao_codeid.a": _recorded_hash(
+                runtime.get("libhao_codeid_a")
+                if isinstance(runtime, dict) else None),
+        }
+        outputs = record.get("outputs")
+        outputs_form = {
+            name: _recorded_hash(
+                outputs.get(name) if isinstance(outputs, dict)
+                else None)
+            for name in CARRIER_FILES
+        }
+
+        def matches(form: dict) -> bool:
+            return all(form[name] == actual[name]
+                       for name in CARRIER_FILES)
+
+        def recorded(form: dict) -> bool:
+            return all(len(form[name]) == 64 and
+                       all(c in "0123456789abcdef"
+                           for c in form[name])
+                       for name in CARRIER_FILES)
+
+        if matches(producer):
+            continue
+        if recorded(producer):
+            problems.append(
+                f"{label}/build.json の producer形式hash "
+                "(carrier_o / hao_runtime.libhao_codeid_a) が"
+                "実ファイルと一致しません。組立前に停止します。")
+            continue
+        if matches(outputs_form):
+            if outputs_accepted:
+                continue
+            problems.append(
+                f"{label}/build.json は outputs{{carrier.o, "
+                "libhao_codeid.a}} 形式でhashを記録していますが、"
+                "pin中のhao-patcherは producer形式 (carrier_o / "
+                "hao_runtime.libhao_codeid_a) しか読みません "
+                "(2026-12-30実機: recipes段で失敗)。組立前に"
+                "停止します。対処: haoのproducer "
+                "(intel/shims/codeid/codeid) でcarrierを再生成して"
+                "kitを再stagingするか、両形式受理コミットへpinを"
+                "更新してください (pin更新時は既存kitのまま"
+                "使えます)。")
+            continue
+        if recorded(outputs_form):
+            problems.append(
+                f"{label}/build.json の outputs形式hashが実ファイル"
+                "と一致しません。組立前に停止します。")
+            continue
+        problems.append(
+            f"{label}/build.json に carrier.o / libhao_codeid.a の"
+            "hashが記録されていません (producer形式 carrier_o / "
+            "hao_runtime.libhao_codeid_a が必要)。組立前に"
+            "停止します。")
+    return problems
+
+
 def assemble_binary_problems(work: Path, pins: dict) -> list[str]:
     """The hao-assemble binary must be the pinned build, not a stale
     file left in the work dir (2026-12-30: an old binary without the

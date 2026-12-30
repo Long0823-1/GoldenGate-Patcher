@@ -148,6 +148,7 @@ def cmd_install(args) -> int:
     if kit is not None:
         gate += upstream.kit_manifest_problems(kit)
         gate += upstream.kit_commit_problems(kit, upstream.load_pins())
+        gate += upstream.kit_carrier_problems(kit)
     else:
         gate.append("no kit specified; its upstream commits cannot be "
                     "verified against upstream-pins.json")
@@ -218,7 +219,10 @@ def cmd_pipeline_stage_kit(args) -> int:
               "stage-kit本体 (hao-patcher plan/kit) の出力が"
               "必要です。", file=sys.stderr)
         return 3
+    # Carrier hash format is checked at staging time, not discovered
+    # at the recipes layer after the System copy (2026-12-30).
     problems = upstream.kit_manifest_problems(kit)
+    problems += upstream.kit_carrier_problems(kit)
     if problems:
         for reason in problems:
             print(f"REFUSED: {reason}", file=sys.stderr)

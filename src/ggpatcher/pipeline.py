@@ -215,6 +215,18 @@ def default_runner(cmd: list[str], as_user: str = "",
         return proc.wait()
 
 
+def _size_ok(ceiling: int, size_gib: int) -> bool:
+    """Planned size vs container ceiling, GB/GiB tolerant.
+
+    The IdeaPad container is 86.0GB (decimal, as diskutil displays
+    it) = 80.1GiB; a size_gib of 86 must not exclude it. Accept a
+    ceiling that reaches 95% of the planned size in either unit.
+    """
+    if not ceiling:
+        return True
+    return ceiling >= int(size_gib * 1000 ** 3 * 0.95)
+
+
 def identify_assemble_target(apfs_list: dict, running_container: str,
                              partition_name: str,
                              size_gib: int) -> tuple[str, str]:
@@ -239,7 +251,7 @@ def identify_assemble_target(apfs_list: dict, running_container: str,
         if len(volumes) != 1 or len(placeholder) != 1:
             continue
         size = int(container.get("CapacityCeiling") or 0)
-        if size and size < int(size_gib * GIB * 0.95):
+        if not _size_ok(size, size_gib):
             continue
         candidates.append((ref, container))
     if not candidates:
@@ -268,9 +280,12 @@ def identify_resume_target(apfs_list: dict, running_container: str,
     and then failed mounting the ESP; the fresh placeholder shape no
     longer exists, so re-identification must recognise the resume
     shape instead of refusing it. Exactly the five OS roles, not
-    Tahoe's container, at least the planned size. hao-assemble
-    verifies its build record against the container before writing,
-    so an unrelated OS container is still refused there.
+    Tahoe's container, at least the planned size. Shape alone is
+    not enough: assemble_preflight additionally requires the failed
+    run's build.json record to match this container (group UUID /
+    recorded volume indexes), so an unrelated OS container is
+    refused here, and hao-assemble verifies its record again before
+    writing. Multiple candidates are an explicit refusal.
     """
     candidates = []
     for container in apfs_list.get("Containers", []) or []:
@@ -284,12 +299,143 @@ def identify_resume_target(apfs_list: dict, running_container: str,
                 any(len(role) != 1 for role in roles):
             continue
         size = int(container.get("CapacityCeiling") or 0)
-        if size and size < int(size_gib * GIB * 0.95):
+        if not _size_ok(size, size_gib):
             continue
         candidates.append(ref)
-    if len(candidates) != 1:
+    if not candidates:
         return "", ""
+    if len(candidates) > 1:
+        names = ", ".join(candidates)
+        return "", (f"組立途中の形をしたコンテナ候補が複数あります "
+                    f"({names})。曖昧なため推測せず組立を停止します。")
     return candidates[0], "resume"
+
+
+RESUME_LAYERS = ["layout", "golden-system", "group-volumes",
+                 "golden-finalize", "boot-and-esp", "hardware",
+                 "recipes", "cache-build", "cache-install",
+                 "snapshot", "posts", "efi-bundle"]
+_ROLE_KEYS = {"System": "system", "Data": "data",
+              "Preboot": "preboot", "Recovery": "recovery",
+              "VM": "vm"}
+
+
+def _partition_index(device: str) -> str:
+    """disk5s2 -> s2 (disk numbers swap across reboots, indexes do not)."""
+    import re
+    m = re.search(r"(s[0-9]+)$", str(device or "").removeprefix("/dev/"))
+    return m.group(1) if m else ""
+
+
+def _record_matches(record: dict, volumes: list[dict],
+                    esp_device: str) -> list[str]:
+    """Why this build.json is not the failed run that made VOLUMES."""
+    problems = []
+    if record.get("status") != "failed":
+        problems.append(
+            f"status={record.get('status')!r} (failedではない)")
+    config = record.get("configuration") or {}
+    if not config.get("container"):
+        problems.append("configuration.container が無い "
+                        "(コンテナ対象の記録ではない)")
+    esp_index = _partition_index(config.get("esp_partition", ""))
+    if esp_index and esp_index != _partition_index(esp_device):
+        problems.append(
+            f"ESP partition index {esp_index} が指定 "
+            f"{_partition_index(esp_device)} と違う")
+    target = record.get("target") or {}
+    if target.get("kind") not in (None, "container"):
+        problems.append(f"target.kind={target.get('kind')!r}")
+    done = {row.get("name") for row in record.get("steps") or []
+            if isinstance(row, dict) and row.get("complete")}
+    # group-volumes itself may be the failed layer (ESP mount); any
+    # later failure (recipes etc.) has it complete. Earlier than
+    # that, the five volumes cannot be this run's.
+    if not {"layout", "golden-system"} <= done:
+        problems.append(
+            "layout/golden-system が完了していない記録 "
+            f"(完了: {sorted(n for n in done if n in RESUME_LAYERS)})")
+    by_role = {}
+    for volume in volumes:
+        roles = volume.get("Roles") or []
+        if len(roles) == 1 and roles[0] in _ROLE_KEYS:
+            by_role[_ROLE_KEYS[roles[0]]] = volume
+    recorded = record.get("volumes") or {}
+    strong = False
+    group = str(record.get("group_uuid") or "")
+    data = by_role.get("data") or {}
+    data_uuid = str(data.get("APFSVolumeUUID")
+                    or data.get("VolumeUUID") or "")
+    if group and data_uuid:
+        if group.lower() == data_uuid.lower():
+            strong = True
+        else:
+            problems.append(
+                "group_uuid が対象DataボリュームのUUIDと一致しない")
+    if recorded:
+        mismatched = []
+        for key, volume in by_role.items():
+            was = _partition_index(recorded.get(key, ""))
+            now = _partition_index(volume.get("DeviceIdentifier", ""))
+            if not was or was != now:
+                mismatched.append(key)
+        esp_was = _partition_index(recorded.get("esp", ""))
+        if esp_was and esp_was != _partition_index(esp_device):
+            mismatched.append("esp")
+        if mismatched:
+            problems.append(
+                "記録されたボリューム位置が一致しない: "
+                + ", ".join(mismatched))
+        elif by_role:
+            strong = True
+    if not strong and not problems:
+        problems.append(
+            "group_uuid も記録ボリュームも照合できない")
+    return problems
+
+
+def resume_record_problems(work: Path, apfs_list: dict,
+                           container_ref: str,
+                           esp_device: str) -> list[str]:
+    """The half-assembled container must be our failed run's.
+
+    Reads the assembly build.json (work/work/local/work/build.json,
+    plus work.previous-* folders hao moved aside on a restart) and
+    requires one record to match the candidate container. No match
+    means an unrelated OS container: refused, never adopted.
+    """
+    container = next(
+        (c for c in apfs_list.get("Containers", []) or []
+         if c.get("ContainerReference") == container_ref), None)
+    if container is None:
+        return [f"コンテナ {container_ref} が一覧にありません。"]
+    volumes = container.get("Volumes", []) or []
+    local = work / "work" / "local"
+    candidates = [local / "work" / "build.json"]
+    if local.is_dir():
+        candidates += sorted(
+            local.glob("work.previous-*/build.json"))
+    reasons = []
+    for path in candidates:
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        problems = _record_matches(record, volumes, esp_device)
+        if not problems:
+            return []
+        reasons.append(f"{path}: " + "; ".join(problems))
+    if not reasons:
+        return ["組立記録 build.json が "
+                f"{local / 'work' / 'build.json'} にありません。"
+                "5ボリュームのコンテナが前回失敗した組立のものか"
+                "照合できないため、無関係なOS入りコンテナとして"
+                "拒否し組立を停止します。"]
+    return ["組立記録 build.json が対象コンテナと照合できません "
+            "(無関係なOS入りコンテナの可能性): "
+            + " / ".join(reasons) + "。組立を停止します。"]
 
 
 def validate_esp_info(info: dict, esp_device: str) -> str:
@@ -312,7 +458,7 @@ def _diskutil_plist(args: list[str]) -> dict:
     return plistlib.loads(proc.stdout)
 
 
-def assemble_preflight(opts: Options,
+def assemble_preflight(opts: Options, work: Path | None = None,
                        plist_reader=_diskutil_plist) -> tuple[str, str]:
     """Re-check the assembly target immediately before writing.
 
@@ -336,15 +482,30 @@ def assemble_preflight(opts: Options,
     resume = False
     if error:
         # No fresh placeholder: maybe a failed run left a
-        # half-assembled container to resume (hao-assemble verifies
-        # its build record before writing either way).
+        # half-assembled container (group-volumes done, recipes or
+        # later failed). Accept that shape only when the failed
+        # run's build.json record matches this container; an
+        # unrelated OS container, an ambiguous set of candidates,
+        # or Tahoe's own container is refused.
         container, kind = identify_resume_target(
             apfs_list, running, opts.size_gib)
         if not container:
-            return "", error
+            # kind carries an explicit refusal when candidates are
+            # ambiguous; otherwise report the fresh-target error.
+            return "", kind or error
+        if work is None:
+            return "", ("組立途中のコンテナ "
+                        f"{container} の build.json 記録を照合する"
+                        "作業フォルダが不明なため、無関係なOS入り"
+                        "コンテナと区別できず組立を停止します。")
+        problems = resume_record_problems(
+            work, apfs_list, container, opts.esp_device)
+        if problems:
+            return "", "; ".join(problems)
         resume = kind == "resume"
         print(f"組立途中のコンテナ {container} を再開対象として"
-              "再特定しました。", flush=True)
+              "再特定しました (build.json記録と照合済み)。",
+              flush=True)
     if container == running:
         return "", "対象が起動中Tahoeコンテナです。即停止します。"
     target = validate_container(apfs_list, container, running,
@@ -424,7 +585,11 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
                 return 3
             # Re-identify the target by store/size/placeholder right
             # before writing; container numbers swap across reboots.
-            container, error = assemble_checker(opts)
+            if len(inspect.signature(
+                    assemble_checker).parameters) >= 2:
+                container, error = assemble_checker(opts, work)
+            else:
+                container, error = assemble_checker(opts)
             if error:
                 emit(stage.name, "failed", error)
                 state.set(stage.name, "failed", error)
@@ -494,6 +659,7 @@ def assemble_gate(opts: Options, work: Path) -> str:
     problems = upstream.kit_manifest_problems(kit)
     pins = upstream.load_pins()
     problems += upstream.kit_commit_problems(kit, pins)
+    problems += upstream.kit_carrier_problems(kit, pins)
     problems += upstream.assemble_binary_problems(work, pins)
     if problems:
         return "; ".join(problems)

@@ -57,8 +57,14 @@ kext/ブートファイル + OCLP + hao-runtime による ARM 専用プログラ
   (完了済み段階はスキップ)。ESP が既にマウントされていればその
   マウントを借用し (unmount しません)、未マウントなら自動で
   マウントして後片付けも自動で行います。組立途中で失敗した
-  コンテナ (System/Data/Preboot/Recovery/VM 作成済み) は、記録と
-  照合できた場合のみ再開対象として認識します。
+  コンテナ (System/Data/Preboot/Recovery/VM 作成済み、recipes等で
+  失敗した状態を含む) は、前回失敗した組立の build.json 記録
+  (group UUID / 記録ボリューム位置) と照合できた場合のみ再開対象
+  として認識します。照合できない OS 入りコンテナ、候補が複数ある
+  場合、Tahoe 自身のコンテナは拒否します。kit 内 codeid_carrier の
+  build.json hash 形式 (producer形式 carrier_o /
+  hao_runtime.libhao_codeid_a) は stage-kit と組立直前に検査し、
+  形式不一致・未記録・hash不一致は理由付きで組立前に停止します。
 - 安全ゲートは維持されます。対象コンテナは明示確認必須、kit が
   コンテナ対象モード (`capabilities.partition_target`) を宣言して
   いない、または上流コミット記録が pin と一致しない場合、組立前に
