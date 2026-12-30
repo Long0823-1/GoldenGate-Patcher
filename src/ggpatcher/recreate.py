@@ -252,6 +252,21 @@ def run_recreate(opts: Options, work: Path, execute: bool,
         print(f"REFUSED: {error} 何も削除しません。", file=sys.stderr)
         return 3
 
+    if opts.fresh_build:
+        # Delete kit/work artifacts and rebuild from scratch
+        # (user decision 2026-12-30). Tahoe/ESP/toolchain/ESP
+        # backup stay; the pipeline re-fetches and re-builds.
+        try:
+            removed = pipeline.fresh_purge(work)
+        except (OSError, ValueError) as exc:
+            pipeline.emit("recreate", "failed", str(exc))
+            print(f"REFUSED: {exc} 何も削除しません。",
+                  file=sys.stderr)
+            return 3
+        print(f"fresh: kit/作業成果物{len(removed)}件を削除し、"
+              "一からビルドします (Tahoeは消しません)。",
+              flush=True)
+
     rc = runner(["diskutil", "apfs", "deleteContainer",
                  target.container])
     if rc != 0:

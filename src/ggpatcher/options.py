@@ -48,6 +48,10 @@ class Options:
     tahoe_container: str = ""        # Tahoe APFS container store, disk0s2
     tahoe_container_gib: int = 0     # 0 = not measured yet
     tahoe_free_gib: int = 0          # free inside Tahoe's container
+    # Delete kit/work artifacts and rebuild from scratch
+    # (user decision 2026-12-30). Tahoe is never touched;
+    # toolchain, ESP backup and builder scripts are kept.
+    fresh_build: bool = False
 
     def validate(self) -> list[str]:
         problems = []
@@ -59,6 +63,8 @@ class Options:
             problems.append("verbose_boot must be true or false")
         if not isinstance(self.bundle_assistant_app, bool):
             problems.append("bundle_assistant_app must be true or false")
+        if not isinstance(self.fresh_build, bool):
+            problems.append("fresh_build must be true or false")
         # Volume naming standard: the Golden Gate side is always
         # recognisable as "Golden Gate" (System/Data/entry name),
         # never confused with Tahoe's volumes.

@@ -51,6 +51,7 @@ struct InstallOptions: Codable {
     var verboseBoot: Bool = true
     var bundleAssistantApp: Bool = true
     var assistantApp: String = ""
+    var freshBuild: Bool = true
 
     enum CodingKeys: String, CodingKey {
         case mode
@@ -72,6 +73,7 @@ struct InstallOptions: Codable {
         case verboseBoot = "verbose_boot"
         case bundleAssistantApp = "bundle_assistant_app"
         case assistantApp = "assistant_app"
+        case freshBuild = "fresh_build"
     }
 }
 
@@ -582,8 +584,11 @@ struct ContentView: View {
                           systemImage: "arrow.triangle.2.circlepath")
                         .font(.headline)
                     Text("Golden Gateコンテナを削除し、指定サイズで"
-                         + "再作成して既存kitで再組立します。"
+                         + "再作成して再組立します。"
                          + "Tahoeは消えません。")
+                    Toggle("全部消して一からビルド "
+                           + "(kit/作業成果物を削除)",
+                           isOn: $options.freshBuild)
                         .font(.callout).foregroundStyle(.secondary)
                     HStack {
                         Text("再作成サイズ")

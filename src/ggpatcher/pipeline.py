@@ -66,6 +66,7 @@ import os
 import plistlib
 import pwd
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -872,12 +873,95 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
     return 0
 
 
+# Finder browsing a staged kit drops .DS_Store files into it; the
+# kit then fails hao-assemble's kit-files.jsonl check with
+# "contents differ from the list made when the kit was staged"
+# (real machine 2026-12-30 22:33, only .DS_Store files were new).
+# Junk names are removed before assembly; any other difference
+# still fails closed in hao-assemble.
+KIT_JUNK_NAMES = {".DS_Store", ".localized"}
+
+
+def clean_kit_junk(kit: Path) -> list[str]:
+    removed = []
+    if not kit.is_dir():
+        return removed
+    for path in sorted(kit.rglob("*")):
+        if path.is_file() and (path.name in KIT_JUNK_NAMES
+                               or path.name.startswith("._")):
+            path.unlink()
+            removed.append(str(path.relative_to(kit)))
+    return removed
+
+
+# Fresh rebuild (user decision 2026-12-30: delete everything and
+# build from scratch). Kit and work artifacts go; Tahoe, the ESP,
+# the toolchain, ESP backups and builder scripts stay, so the
+# pipeline can fetch/build everything again automatically.
+FRESH_PURGE_NAMES = (
+    "inputs", "store", "work", "hao-patcher", "hao-runtime",
+    "Linux-Subsystem-for-macOS-ARM-Support", "logs", "downloads",
+    "wifi-alt-cache", "gpu-donor", "testrun", "gui-verify",
+    "assistant-app", "boot-profile", "gg-config", "picker",
+    "refind", "pipeline-state.json", "recreate-options.json",
+    "hao-assemble", "hao-assemble.json",
+)
+FRESH_PURGE_GLOBS = ("staging-*", "*.test", "hao-assemble.bak-*",
+                     "hao-assemble.json.bak-*")
+
+
+def fresh_purge_plan(work: Path) -> list[Path]:
+    work = work.expanduser()
+    targets = [work / name for name in FRESH_PURGE_NAMES]
+    for pattern in FRESH_PURGE_GLOBS:
+        targets += sorted(work.glob(pattern))
+    seen, plan = set(), []
+    for target in targets:
+        if target not in seen and (target.exists()
+                                   or target.is_symlink()):
+            seen.add(target)
+            plan.append(target)
+    return plan
+
+
+def fresh_purge(work: Path) -> list[Path]:
+    """Delete kit/work artifacts under the work root only.
+
+    Refuses anything that is not recognisably our work folder:
+    the root must exist, be named like a build folder or contain
+    pipeline state / a staged kit, and never be /, home, or a
+    volume root. Tahoe volumes are never in scope."""
+    work = work.expanduser().resolve()
+    home = Path.home().resolve()
+    if work in (Path("/"), home) or len(work.parts) < 3:
+        raise ValueError(f"refusing to purge {work}")
+    known = (work / STATE_NAME).exists() or \
+        (work / "work" / "kit-out" / "kit.json").exists() or \
+        "gg-build" in work.name or "goldengate" in work.name.lower()
+    if not work.is_dir() or not known:
+        raise ValueError(
+            f"{work} is not a recognised GoldenGate work folder; "
+            "nothing deleted")
+    removed = []
+    for target in fresh_purge_plan(work):
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+        removed.append(target)
+    return removed
+
+
 def assemble_gate(opts: Options, work: Path, esp_borrower=None) -> str:
     """Fail-closed checks immediately before the privileged assembly."""
     from . import esp as esp_mod
     from . import upstream
     from .cli import kit_supports_partition_target
     kit = resolve_kit_path(opts, work)
+    junk = clean_kit_junk(kit)
+    if junk:
+        print(f"kit内の不要ファイル{len(junk)}件を削除しました "
+              f"({junk[0]} 等)。再記録は不要です。", flush=True)
     if not kit_supports_partition_target(kit):
         return ("kitが capabilities.partition_target を宣言して"
                 f"いません (確認したkit: {kit}、宣言ファイル: "

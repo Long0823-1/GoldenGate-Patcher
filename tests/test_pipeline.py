@@ -910,3 +910,42 @@ class GoldenGateOCGateTest(unittest.TestCase):
         self.assertTrue(esp.golden_gate_oc_problems(self.efi))
         self._make_gg()
         self.assertEqual(esp.golden_gate_oc_problems(self.efi), [])
+
+
+class FreshPurgeTest(unittest.TestCase):
+    def test_clean_kit_junk_removes_ds_store_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            kit = Path(td) / "kit-out"
+            (kit / "post").mkdir(parents=True)
+            (kit / ".DS_Store").write_bytes(b"x")
+            (kit / "post" / ".DS_Store").write_bytes(b"x")
+            (kit / "post" / "keep.txt").write_text("k")
+            removed = pipeline.clean_kit_junk(kit)
+            self.assertEqual(len(removed), 2)
+            self.assertTrue((kit / "post" / "keep.txt").exists())
+
+    def test_fresh_purge_keeps_toolchain_and_backup(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td) / "gg-build"
+            for name in ("inputs", "store", "work/kit-out",
+                         "toolchain", "backup"):
+                (work / name).mkdir(parents=True)
+            (work / "work" / "kit-out" / "kit.json").write_text("{}")
+            (work / "pipeline-state.json").write_text("{}")
+            (work / "sudo-kc.sh").write_text("#!/bin/bash\n")
+            removed = pipeline.fresh_purge(work)
+            self.assertTrue(removed)
+            self.assertFalse((work / "inputs").exists())
+            self.assertFalse((work / "work").exists())
+            self.assertTrue((work / "toolchain").is_dir())
+            self.assertTrue((work / "backup").is_dir())
+            self.assertTrue((work / "sudo-kc.sh").exists())
+
+    def test_fresh_purge_refuses_unknown_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td) / "somewhere" / "else"
+            work.mkdir(parents=True)
+            (work / "inputs").mkdir()
+            with self.assertRaises(ValueError):
+                pipeline.fresh_purge(work)
+            self.assertTrue((work / "inputs").exists())

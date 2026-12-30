@@ -326,6 +326,32 @@ def cmd_recreate(args) -> int:
         original_user=os.environ.get("GG_ORIGINAL_USER", ""))
 
 
+def cmd_pipeline_fresh(args) -> int:
+    """List (dry-run) or delete kit/work artifacts for a fresh
+    rebuild. Tahoe is never touched; toolchain, ESP backups and
+    builder scripts are kept so the pipeline can rebuild."""
+    work = Path(args.work).expanduser()
+    plan = pipeline.fresh_purge_plan(work)
+    for target in plan:
+        print(f"削除対象: {target}")
+    if not args.execute:
+        print("Dry run. Nothing was deleted. 実行は --execute "
+              f"--confirm-work {work}")
+        return 0
+    if Path(args.confirm_work).expanduser() != work:
+        print("REFUSED: --confirm-work must repeat the work "
+              "folder. Nothing was deleted.", file=sys.stderr)
+        return 2
+    try:
+        removed = pipeline.fresh_purge(work)
+    except (OSError, ValueError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
+    print(f"fresh: {len(removed)}件削除しました。"
+          "次回パイプライン実行で一からビルドします。")
+    return 0
+
+
 def cmd_pipeline_stage_kit(args) -> int:
     """Record declarations the safety gate checks, beside the kit.
 
@@ -1870,6 +1896,13 @@ def main(argv=None) -> int:
     eb.add_argument("--work", required=True)
     eb.add_argument("--esp-device", required=True)
     eb.set_defaults(fn=cmd_pipeline_esp_backup)
+    fr = pl_sub.add_parser(
+        "fresh", help="delete kit/work artifacts, rebuild from "
+        "scratch (dry-run unless --execute)")
+    fr.add_argument("--work", required=True)
+    fr.add_argument("--execute", action="store_true")
+    fr.add_argument("--confirm-work", default="")
+    fr.set_defaults(fn=cmd_pipeline_fresh)
     ba = pl_sub.add_parser("build-assemble")
     ba.add_argument("--work", required=True)
     ba.set_defaults(fn=cmd_pipeline_build_assemble)
