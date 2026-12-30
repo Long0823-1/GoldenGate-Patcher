@@ -278,10 +278,6 @@ struct ContentView: View {
             MaintenanceView(options: $options, output: $output,
                             running: $running)
         }
-        }
-        }
-        }
-        }
         .confirmationDialog(
             "Golden Gate をインストールしますか？",
             isPresented: $confirmInstall) {
