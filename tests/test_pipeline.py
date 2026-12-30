@@ -287,7 +287,7 @@ def resume_fixture(target="disk1", running="disk2"):
 def write_build_record(work, group_uuid="UUID-Data",
                        esp="disk0s2", aside=False):
     """The failed run's build.json: group-volumes done, recipes failed."""
-    folder = work / "work" / "local" / (
+    folder = work / "work" / "assemble-local" / (
         "work.previous-20261230-120000" if aside else "work")
     folder.mkdir(parents=True, exist_ok=True)
     done = ["layout", "golden-system", "group-volumes",

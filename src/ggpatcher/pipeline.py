@@ -549,7 +549,7 @@ def resume_record_problems(work: Path, apfs_list: dict,
                            esp_device: str) -> list[str]:
     """The half-assembled container must be our failed run's.
 
-    Reads the assembly build.json (work/work/local/work/build.json,
+    Reads the assembly build.json (work/work/assemble-local/work/build.json,
     plus work.previous-* folders hao moved aside on a restart) and
     requires one record to match the candidate container. No match
     means an unrelated OS container: refused, never adopted.
@@ -560,7 +560,7 @@ def resume_record_problems(work: Path, apfs_list: dict,
     if container is None:
         return [f"コンテナ {container_ref} が一覧にありません。"]
     volumes = container.get("Volumes", []) or []
-    local = work / "work" / "local"
+    local = work / "work" / "assemble-local"
     candidates = [local / "work" / "build.json"]
     if local.is_dir():
         candidates += sorted(
