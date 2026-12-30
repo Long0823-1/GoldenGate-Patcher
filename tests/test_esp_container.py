@@ -914,6 +914,22 @@ class RefindTest(unittest.TestCase):
                 plistlib.dumps(gg_config))
             self.assertEqual(esp.golden_gate_oc_problems(efi), [])
 
+    def test_tahoe_oc_dir_layouts(self):
+        # The single resolver: initial layout (EFI/OC only) and
+        # rEFInd layout (OC-Tahoe + shim without config) resolve;
+        # both holding a config.plist is ambiguous and refused,
+        # never silently preferred (matching hao tahoeOCPath).
+        with tempfile.TemporaryDirectory() as d:
+            efi = fake_efi_tree(d)
+            self.assertEqual(esp.tahoe_oc_dir(efi), efi / "OC")
+        with tempfile.TemporaryDirectory() as d, patched_refind_pins():
+            efi = fake_efi_tree(d)
+            esp.install_refind(efi, FAKE_REFIND)
+            self.assertEqual(esp.tahoe_oc_dir(efi), efi / "OC-Tahoe")
+            (efi / "OC" / "config.plist").write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                esp.tahoe_oc_dir(efi)
+
     def test_pipeline_refind_record_fields(self):
         import contextlib
         import json as json_mod

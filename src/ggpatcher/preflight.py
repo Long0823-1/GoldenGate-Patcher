@@ -120,10 +120,13 @@ def run_preflight(esp_device: str = "",
         # just for the assessment and unmount it ourselves after.
         with esp_mod.borrow_esp_mount(esp_device) as mount:
             efi_dir = Path(mount) / "EFI" if mount else None
-            assessed = bool(
-                free is not None and efi_dir
-                and (esp_mod.tahoe_oc_dir(efi_dir)
-                     / "config.plist").is_file())
+            try:
+                tahoe_config = bool(
+                    efi_dir and (esp_mod.tahoe_oc_dir(efi_dir)
+                                 / "config.plist").is_file())
+            except ValueError:
+                tahoe_config = False   # ambiguous layout: not assessed
+            assessed = bool(free is not None and tahoe_config)
             if assessed:
                 assessment = esp_mod.assess_esp(efi_dir, free)
                 ok = config_mode == "merge" or assessment.separate_fits

@@ -696,8 +696,10 @@ def backup_esp(esp_dir: Path, stamp: str | None = None) -> Path:
     # Tahoe's config lives at OC/ before the rEFInd shim layout and
     # at OC-Tahoe/ after it (EFI/OC is then only the rEFInd shim).
     if not any((esp_dir / rel).is_file() for rel in (
-            "OC/config.plist", "OC-Tahoe/config.plist",
-            "EFI/OC/config.plist", "EFI/OC-Tahoe/config.plist")):
+            f"{SHIM_OC_DIR}/config.plist",
+            f"{TAHOE_OC_DIR}/config.plist",
+            f"EFI/{SHIM_OC_DIR}/config.plist",
+            f"EFI/{TAHOE_OC_DIR}/config.plist")):
         raise FileNotFoundError(f"no OpenCore config under {esp_dir}")
     explicit = stamp is not None
     stamp = stamp or datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -960,18 +962,29 @@ def tahoe_oc_dir(efi_dir: Path) -> Path:
     """Where Tahoe's real OpenCore tree is on this ESP.
 
     EFI/OC-Tahoe once the rEFInd shim layout is applied (EFI/OC is
-    then only the shim), EFI/OC before that and in merge mode.
-    Read-only resolution for the other ESP consumers (separate
-    config, ESP assessment, Tahoe import, preflight); the strict
+    then only the shim), EFI/OC before that and in merge mode. This
+    is the single resolver for every ESP consumer (separate config,
+    ESP assessment, Tahoe import, preflight, recreate); the strict
     layout classification for install/restore is
-    _classify_refind_layout below.
+    _classify_refind_layout below. Exactly one candidate may hold a
+    config.plist -- the initial layout qualifies EFI/OC only, the
+    rEFInd layout EFI/OC-Tahoe only (the shim has none). Both
+    qualifying is ambiguous and raises instead of silently
+    preferring one, matching hao-assemble's tahoeOCPath.
     """
     efi_dir = Path(efi_dir)
     tahoe = _case_insensitive_child(efi_dir, TAHOE_OC_DIR)
     oc = _case_insensitive_child(efi_dir, SHIM_OC_DIR)
-    if tahoe is not None and (tahoe / "config.plist").is_file():
+    tahoe_ok = tahoe is not None and (tahoe / "config.plist").is_file()
+    oc_ok = oc is not None and (oc / "config.plist").is_file()
+    if tahoe_ok and oc_ok:
+        raise ValueError(
+            f"EFI/{TAHOE_OC_DIR} と EFI/{SHIM_OC_DIR} の両方に "
+            "config.plist があります。TahoeのOpenCoreがどちらか"
+            "曖昧なため停止します。")
+    if tahoe_ok:
         return tahoe
-    if oc is not None and (oc / "config.plist").is_file():
+    if oc_ok:
         return oc
     return tahoe or oc or efi_dir / SHIM_OC_DIR
 
