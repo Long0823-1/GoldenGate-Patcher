@@ -220,8 +220,11 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
                          "pipeline", "refind",
                          "--work", w, "--esp-device", esp,
                          "--config-mode", opts.config_mode]]),
+        # No marker: provenance must be re-proved every run; a
+        # stale binary beside a marker must never skip the build
+        # (measured 2026-12-30: efea43d3 binary, pin 3c6199fe).
         Stage("build-assemble", "hao-assembleをpinからビルド",
-              marker="hao-assemble.json",
+              marker="",
               commands=[[sys.executable, "-m", "ggpatcher",
                          "pipeline", "build-assemble",
                          "--work", w]]),
