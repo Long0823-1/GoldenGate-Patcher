@@ -62,6 +62,22 @@ class Identify(unittest.TestCase):
         self.assertFalse(target.ok)
         self.assertIn("複数", target.refusals[0])
 
+    def test_unrenamed_completed_assembly_by_size(self):
+        gg = container("disk1", "disk0s5",
+                       ["macOS", "macOS - Data", "Preboot",
+                        "Recovery", "VM"])
+        for volume, role in zip(gg["Volumes"],
+                                ["System", "Data", "Preboot",
+                                 "Recovery", "VM"]):
+            volume["Roles"] = [role]
+        target = recreate.identify_recreate_target(
+            apfs(TAHOE, gg), "disk2", size_gib=86)
+        self.assertTrue(target.ok, target.refusals)
+        # Same shape at a different size is not recognised.
+        target = recreate.identify_recreate_target(
+            apfs(TAHOE, gg), "disk2", size_gib=120)
+        self.assertFalse(target.ok)
+
     def test_unrelated_os_container_refused(self):
         other = container("disk3", "disk0s6",
                           ["macOS", "macOS - Data"])

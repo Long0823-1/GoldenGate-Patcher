@@ -53,12 +53,17 @@ class RecreateTarget:
 
 def identify_recreate_target(apfs_list: dict, running_container: str,
                              partition_name: str = "Golden Gate",
+                             size_gib: int = 86,
                              ) -> RecreateTarget:
     """The one Golden Gate container, or a refusal.
 
     Mirrors sudo-recreate.sh: not the running (Tahoe) container,
     exactly one physical store, and recognisable as Golden Gate by
-    its Data volume name or a lone placeholder volume.
+    its Data volume name or a lone placeholder volume. A completed
+    assembly whose Data volume has not been renamed yet (still
+    "macOS - Data", exactly the five OS roles) is also recognised
+    when its ceiling matches the planned size; the explicit
+    confirmation and ambiguity refusal still apply.
     """
     result = RecreateTarget()
     if not running_container:
@@ -74,10 +79,18 @@ def identify_recreate_target(apfs_list: dict, running_container: str,
         stores = container.get("PhysicalStores", []) or []
         if len(stores) != 1:
             continue
-        names = [v.get("Name", "")
-                 for v in container.get("Volumes", []) or []]
+        volumes = container.get("Volumes", []) or []
+        names = [v.get("Name", "") for v in volumes]
+        roles = sorted(r for v in volumes
+                       for r in (v.get("Roles") or []))
+        ceiling = int(container.get("CapacityCeiling") or 0)
+        planned = size_gib * 1000 ** 3
+        unrenamed = roles == ["Data", "Preboot", "Recovery",
+                              "System", "VM"] \
+            and "macOS - Data" in names \
+            and planned * 0.95 <= ceiling <= planned * 1.1
         if f"{partition_name} - Data" not in names \
-                and names != [partition_name]:
+                and names != [partition_name] and not unrenamed:
             continue
         candidates.append((ref, container, names))
     if not candidates:
@@ -200,7 +213,8 @@ def run_recreate(opts: Options, work: Path, execute: bool,
         return 3
     running = _running_container(plist_reader)
     target = identify_recreate_target(apfs_list, running,
-                                      opts.partition_name)
+                                      opts.partition_name,
+                                      opts.size_gib)
     if not target.ok:
         for refusal in target.refusals:
             print(f"REFUSED: {refusal}", file=sys.stderr)
