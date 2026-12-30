@@ -17,8 +17,10 @@ def config():
                 {"Enabled": True, "BundlePath": "Lilu.kext"},
                 {"Enabled": True, "BundlePath": "WhateverGreen.kext"},
                 {"Enabled": True, "BundlePath": "ForbiddenItlwm.kext"},
-                {"Enabled": True,
+                {"Enabled": False,
                  "BundlePath": "IntelBluetoothFirmware.kext"},
+                {"Enabled": False, "BundlePath": "BlueToolFixup.kext"},
+                {"Enabled": False, "BundlePath": "BTLEAdvFixup.kext"},
                 {"Enabled": True, "BundlePath": "AppleALC.kext"},
                 {"Enabled": True, "BundlePath": "HaoExec.kext"},
             ],
@@ -37,12 +39,16 @@ class BootProfileTest(unittest.TestCase):
         new, report = bp.apply_boot_profile(config())
         args = new["NVRAM"]["Add"][bp.BOOT_ARGS_GUID]["boot-args"]
         assert "-igfxvesa" in args and "-v" in args
-        assert "-btleadv" not in args
+        # services on by default: Bluetooth stack enabled,
+        # -btleadv kept (Tahoe-inherited), Wi-Fi still off.
+        assert "-btleadv" in args
         en = enabled(new)
         assert en["Lilu.kext"] and en["WhateverGreen.kext"]
         assert en["HaoExec.kext"]
         assert not en["ForbiddenItlwm.kext"]
-        assert not en["IntelBluetoothFirmware.kext"]
+        assert en["IntelBluetoothFirmware.kext"]
+        assert en["BlueToolFixup.kext"]
+        assert en["BTLEAdvFixup.kext"]
         assert not en["AppleALC.kext"]
         assert new["Kernel"]["Quirks"]["SetApfsTrimTimeout"] == -1
         assert report.changes
@@ -67,27 +73,56 @@ class BootProfileTest(unittest.TestCase):
         tahoe["Kernel"]["Add"][-1]["Enabled"] = False
         assert bp.infer_oclp_wifi_bt(tahoe) is False
 
+    def test_services_off_selectable(self):
+        new, _ = bp.apply_boot_profile(config(), services=False)
+        en = enabled(new)
+        assert not en["IntelBluetoothFirmware.kext"]
+        args = new["NVRAM"]["Add"][bp.BOOT_ARGS_GUID]["boot-args"]
+        assert "-btleadv" not in args
+
     def test_disabled_plist(self):
         tmp_path = Path(tempfile.mkdtemp())
-        path, changes = bp.write_disabled_plist(tmp_path)
+        # pre-existing disabled entries (previous profile) are
+        # removed by default: services usable.
+        path = tmp_path / bp.DISABLED_PLIST_REL
+        path.parent.mkdir(parents=True)
+        seed = {label: True for label in bp.SERVICE_LABELS}
+        seed["com.apple.ftpd"] = True
+        path.write_bytes(plistlib.dumps(seed))
+        _p, changes = bp.write_disabled_plist(tmp_path)
         data = plistlib.loads(path.read_bytes())
-        for label in bp.DISABLED_LABELS:
-            assert data[label] is True
+        for label in bp.SERVICE_LABELS:
+            assert label not in data
+        assert data["com.apple.ftpd"] is True  # others untouched
         assert changes
         # idempotent
         _p, changes2 = bp.write_disabled_plist(tmp_path)
         assert changes2 == []
-        # OCLP on keeps bluetooth services
-        root2 = tmp_path / "b"
-        path2, _ = bp.write_disabled_plist(root2, oclp_wifi_bt=True)
-        data2 = plistlib.loads(path2.read_bytes())
-        assert "com.apple.bluetoothd" not in data2
-        assert data2["com.apple.metadata.mds"] is True
-        # minimal off re-enables
-        bp.write_disabled_plist(tmp_path, minimal=False)
+        # explicit services=False disables all three
+        bp.write_disabled_plist(tmp_path, services=False)
+        data2 = plistlib.loads(path.read_bytes())
+        for label in bp.SERVICE_LABELS:
+            assert data2[label] is True
+        # back to default re-enables
+        bp.write_disabled_plist(tmp_path)
         data3 = plistlib.loads(path.read_bytes())
-        for label in bp.DISABLED_LABELS:
+        for label in bp.SERVICE_LABELS:
             assert label not in data3
+
+    def test_bluetooth_kext_files_plan(self):
+        tmp_path = Path(tempfile.mkdtemp())
+        efi = tmp_path / "EFI"
+        tahoe = efi / "OC-Tahoe"
+        src = tahoe / "Kexts" / "IntelBluetoothFirmware.kext"
+        src.mkdir(parents=True)
+        (src / "Info.plist").write_bytes(b"x" * 100)
+        (efi / "OC-GoldenGate" / "Kexts").mkdir(parents=True)
+        cfg, _ = bp.apply_boot_profile(config())
+        plan = bp.bluetooth_kext_files_plan(efi, cfg, tahoe)
+        assert [b for b, *_ in plan] == ["IntelBluetoothFirmware.kext"]
+        assert bp.copy_bluetooth_kext_files(plan) == [
+            "IntelBluetoothFirmware.kext"]
+        assert bp.bluetooth_kext_files_plan(efi, cfg, tahoe) == []
 
 if __name__ == '__main__':
     unittest.main()

@@ -97,6 +97,9 @@ struct ContentView: View {
     // Tahoe configuration when the toggle is left untouched via
     // plan. Turning it on keeps Wi-Fi/BT kexts and services.
     @State private var oclpWifiBt = false
+    // bluetoothd/searchpartyd/mds: enabled by default (user
+    // decision 2026-12-30), with Tahoe-inherited Bluetooth kexts.
+    @State private var servicesEnabled = true
     @State private var ggDataDir = "/Volumes/Golden Gate - Data"
     // Recreate size defaults to the verified 86GB container.
     @State private var recreateSizeGiB = 86
@@ -306,6 +309,8 @@ struct ContentView: View {
             HStack {
                 Toggle("OCLP Wi-Fi/Bluetoothパッチ",
                        isOn: $oclpWifiBt)
+                Toggle("bluetoothd/searchpartyd/mds有効",
+                       isOn: $servicesEnabled)
                 TextField("GG Data", text: $ggDataDir)
             }
             .disabled(running)
@@ -470,8 +475,12 @@ struct ContentView: View {
             Text("-igfxvesa (VESA/ソフトウェア描画)、"
                  + "OCLP Wi-Fi/Bluetoothパッチ"
                  + (oclpWifiBt ? "あり" : "なし (既定)")
-                 + "、非必須kext無効化、crash-loopする"
-                 + "launchdサービス無効化を適用します。"
+                 + "、非必須kext無効化、bluetoothd/"
+                 + "searchpartyd/mds"
+                 + (servicesEnabled ? "有効 (既定、Bluetooth"
+                      + "kextはTahoe構成流用)"
+                      : "無効")
+                 + "を適用します。"
                  + "適用前にESP全体をバックアップします。")
         }
         .confirmationDialog(
@@ -534,7 +543,9 @@ struct ContentView: View {
                     "--efi-dir", efiDir,
                     "--gg-data-dir", ggDataDir,
                     oclpWifiBt ? "--oclp-wifi-bt"
-                               : "--no-oclp-wifi-bt"]
+                               : "--no-oclp-wifi-bt",
+                    servicesEnabled ? "--services"
+                                    : "--no-services"]
         if execute {
             let stamp = ISO8601DateFormatter().string(from: Date())
                 .replacingOccurrences(of: ":", with: "")

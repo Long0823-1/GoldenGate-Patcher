@@ -768,16 +768,24 @@ def cmd_boot_profile(args) -> int:
               f"{'あり' if oclp else 'なし'} (明示指定)")
     gg = plistlib.loads(gg_path.read_bytes())
     gg_new, report = boot_profile.apply_boot_profile(
-        gg, minimal=args.minimal, oclp_wifi_bt=oclp)
+        gg, minimal=args.minimal, oclp_wifi_bt=oclp,
+        services=args.services)
     for change in report.changes:
         print(f"  GG config: {change}")
     if not report.changes:
         print("  GG config: 差分なし (適用済み)")
+    tahoe_dir = esp_mod.tahoe_oc_dir(efi)
+    bt_plan = boot_profile.bluetooth_kext_files_plan(
+        efi, gg_new, tahoe_dir)
+    for bundle, _src, _dst, size in bt_plan:
+        print(f"  GG Kexts: {bundle} をTahoe構成からコピー "
+              f"({size / 1048576:.1f}MiB、ESP空きは自動確保)")
     data_root = Path(args.gg_data_dir).expanduser() \
         if args.gg_data_dir else None
     if data_root is not None:
         _p, _c, _n, changes = boot_profile.disabled_plist_plan(
-            data_root, minimal=args.minimal, oclp_wifi_bt=oclp)
+            data_root, minimal=args.minimal, oclp_wifi_bt=oclp,
+            services=args.services)
         for change in changes:
             print(f"  GG Data: {change}")
         if not changes:
@@ -795,12 +803,25 @@ def cmd_boot_profile(args) -> int:
     except (OSError, FileExistsError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 3
+    if bt_plan:
+        needed = sum(size for *_x, size in bt_plan)
+        cleanup = esp_mod.ensure_esp_space(efi, needed)
+        for line in cleanup.lines():
+            print(f"  ESP: {line}")
+        if not cleanup.sufficient:
+            print("REFUSED: ESP空きが不足しています "
+                  f"(必要 {needed / 1048576:.1f}MiB)。",
+                  file=sys.stderr)
+            return 3
+        for bundle in boot_profile.copy_bluetooth_kext_files(bt_plan):
+            print(f"Bluetooth kextコピー: {bundle}")
     if gg_new != gg:
         gg_path.write_bytes(plistlib.dumps(gg_new))
         print(f"Golden Gate config更新: {gg_path}")
     if data_root is not None:
         path, changes = boot_profile.write_disabled_plist(
-            data_root, minimal=args.minimal, oclp_wifi_bt=oclp)
+            data_root, minimal=args.minimal, oclp_wifi_bt=oclp,
+            services=args.services)
         print(f"launchd disabled更新: {path} ({len(changes)}件)")
     print("OK: 最小起動プロファイルを適用しました。")
     return 0
@@ -841,7 +862,23 @@ def cmd_pipeline_boot_profile(args) -> int:
         gg_path = efi / esp_mod.GG_OC_DIR / "config.plist"
         gg = plistlib.loads(gg_path.read_bytes())
         gg_new, report = boot_profile.apply_boot_profile(
-            gg, minimal=True, oclp_wifi_bt=oclp)
+            gg, minimal=True, oclp_wifi_bt=oclp,
+            services=args.services)
+        record["services"] = args.services
+        bt_plan = boot_profile.bluetooth_kext_files_plan(
+            efi, gg_new, esp_mod.tahoe_oc_dir(efi))
+        if bt_plan:
+            needed = sum(size for *_x, size in bt_plan)
+            cleanup = esp_mod.ensure_esp_space(efi, needed)
+            record["changes"] += cleanup.lines()
+            if not cleanup.sufficient:
+                print("REFUSED: ESP空きが不足しています。",
+                      file=sys.stderr)
+                return 3
+            for bundle in boot_profile.copy_bluetooth_kext_files(
+                    bt_plan):
+                record["changes"].append(
+                    f"Bluetooth kextコピー: {bundle}")
         if gg_new != gg:
             gg_path.write_bytes(plistlib.dumps(gg_new))
         record["changes"] += report.changes
@@ -853,7 +890,8 @@ def cmd_pipeline_boot_profile(args) -> int:
             return 3
         _path, changes = boot_profile.write_disabled_plist(
             Path(mount), minimal=True,
-            oclp_wifi_bt=record["oclp_wifi_bt"])
+            oclp_wifi_bt=record["oclp_wifi_bt"],
+            services=args.services)
         record["changes"] += changes
     (marker_dir / "boot-profile.json").write_text(
         json.dumps(record, indent=1, ensure_ascii=False) + "\n")
@@ -1414,6 +1452,11 @@ def main(argv=None) -> int:
     bp.add_argument("--work", required=True)
     bp.add_argument("--esp-device", required=True)
     bp.add_argument("--partition-name", default="Golden Gate")
+    bp.add_argument("--services",
+                    action=argparse.BooleanOptionalAction,
+                    default=True,
+                    help="bluetoothd/searchpartyd/mds enabled "
+                         "(default on)")
     bp.set_defaults(fn=cmd_pipeline_boot_profile)
 
     rc_top = sub.add_parser(
@@ -1567,7 +1610,8 @@ def main(argv=None) -> int:
         "boot-profile",
         help="minimal first-boot profile: -igfxvesa, OCLP "
              "Wi-Fi/Bluetooth selectable (default inferred from "
-             "Tahoe, off when absent), crash-loop services off")
+             "Tahoe, off when absent), bluetoothd/searchpartyd/mds "
+             "enabled by default")
     bp_sub = bp_top.add_subparsers(dest="boot_profile_command",
                                    required=True)
     for name in ("plan", "apply"):
@@ -1583,6 +1627,12 @@ def main(argv=None) -> int:
                          default=None,
                          help="OCLP Wi-Fi/Bluetooth patches "
                               "(default: inferred from Tahoe)")
+        bpp.add_argument("--services",
+                         action=argparse.BooleanOptionalAction,
+                         default=True,
+                         help="bluetoothd/searchpartyd/mds enabled "
+                              "with Tahoe-inherited Bluetooth kexts "
+                              "(default on; --no-services disables)")
         bpp.add_argument("--backup", default="")
         bpp.add_argument("--execute", action="store_true")
         bpp.add_argument("--confirm", action="store_true")
