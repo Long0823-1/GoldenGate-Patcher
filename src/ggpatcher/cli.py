@@ -746,9 +746,11 @@ def cmd_boot_profile(args) -> int:
     overwrite undone), -igfxvesa and amfi_force_policy removed,
     network + Bluetooth kexts on, OCLP Wi-Fi/Bluetooth selectable
     (default inferred from Tahoe, off when absent),
-    bluetoothd/searchpartyd/mds enabled, NX/IntelCommpage printf
-    flood silenced, and the GG Data side (skip-hello off while no
-    user, Spotlight reset, Tahoe volumes noauto, timezone/host
+    bluetoothd/searchpartyd/mds enabled, NX/AHCI/IntelCommpage printf
+    flood silenced, Tahoe-only BT/Wi-Fi kexts gated to
+    Darwin 25, BT NVRAM pair guaranteed, and the GG Data side
+    (skip-hello restored + .skipHello while no user,
+    bluetooth-retry daemon, Spotlight reset, Tahoe volumes noauto, timezone/host
     names inherited). See boot_profile.py.
     """
     import plistlib

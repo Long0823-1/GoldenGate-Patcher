@@ -82,19 +82,51 @@ class BootProfileTest(unittest.TestCase):
         args = new["NVRAM"]["Add"][bp.BOOT_ARGS_GUID]["boot-args"]
         assert "-igfxvesa" not in args
         assert "amfi_force_policy" not in args
-        for want in ("-btleadv", "darkwake=0", "unfairgva=4",
+        assert "-btleadv" not in args.split()
+        for want in ("darkwake=0", "unfairgva=4",
                      "amfi_get_out_of_my_way=1", "-lilubetaall",
                      "auxKCAtBoot=false", "-crypt_force_avx", "-v"):
             assert want in args.split(), want
         en = enabled(new)
-        assert en["ForbiddenItlwm.kext"]      # network on
-        assert en["RealtekRTL8111.kext"]
+        # Tahoe-only builds gated off on Darwin 27; Bluetooth
+        # itself stays usable via firmware + BlueToolFixup.
+        assert not en["ForbiddenItlwm.kext"]
+        assert not en["BTLEAdvFixup.kext"]
+        for e in new["Kernel"]["Add"]:
+            if e["BundlePath"] in ("ForbiddenItlwm.kext",
+                                   "BTLEAdvFixup.kext"):
+                assert e["MaxKernel"] == "25.99.99"
+        assert en["RealtekRTL8111.kext"]      # network on
         assert en["IntelBluetoothFirmware.kext"]
+        assert en["BlueToolFixup.kext"]
+        nv_add = new["NVRAM"]["Add"][bp.BOOT_ARGS_GUID]
+        assert nv_add["bluetoothExternalDongleFailed"] == b"\x00"
+        assert nv_add["bluetoothInternalControllerInfo"] == \
+            b"\x00" * 14
+        nv_del = new["NVRAM"]["Delete"][bp.BOOT_ARGS_GUID]
+        assert "bluetoothExternalDongleFailed" in nv_del
+        assert "bluetoothInternalControllerInfo" in nv_del
         assert en["AppleALC.kext"]            # Tahoe-proven, back on
         assert en["HaoExec.kext"] and en["WhateverGreen.kext"]
         patches = new["Kernel"]["Patch"]
-        assert [p["Comment"] for p in patches] == [bp.NX_PATCH_COMMENT]
+        assert [p["Comment"] for p in patches] == [
+            bp.NX_PATCH_COMMENT, bp.AHCI_PATCH_COMMENT]
         assert patches[0]["Find"] == bp.NX_FIND
+        assert patches[0]["Identifier"] == "kernel"
+        ahci = patches[1]
+        # Exact Darwin 27 AppleAHCIPort format string; only its
+        # first byte is zeroed, so the log call prints nothing
+        # and AbortCommands itself is untouched.
+        assert ahci["Identifier"] == "com.apple.driver.AppleAHCIPort"
+        assert ahci["Find"] == (
+            b"[AHCI][PRT][%08X] %s::%d:Port %d - called, "
+            b"deviceWithError %d, errCode = 0x%08x")
+        assert ahci["Replace"] == b"\x00" + ahci["Find"][1:]
+        assert ahci["Count"] == 1 and ahci["Enabled"]
+        assert ahci["MinKernel"] == "27.0.0"
+        assert ahci["MaxKernel"] == "27.99.99"
+        assert any("AHCI AbortCommands" in c
+                   for c in report.changes)
         # idempotent
         again, report2 = bp.apply_boot_profile(new, tahoe())
         assert again == new and report2.changes == []
@@ -125,16 +157,35 @@ class BootProfileTest(unittest.TestCase):
         assert not en["IntelBluetoothFirmware.kext"]
         args = new["NVRAM"]["Add"][bp.BOOT_ARGS_GUID]["boot-args"]
         assert "-btleadv" not in args
-        # network stays on either way
-        assert en["ForbiddenItlwm.kext"]
+        # wired network stays on either way; Tahoe-only Wi-Fi
+        # stays gated off
+        assert en["RealtekRTL8111.kext"]
+        assert not en["ForbiddenItlwm.kext"]
 
-    def test_minimal_off_removes_v_and_nx_patch(self):
+    def test_minimal_off_removes_v_and_printf_patches(self):
         new, _ = bp.apply_boot_profile(config(), tahoe())
         off, _ = bp.apply_boot_profile(new, tahoe(), minimal=False,
                                        verbose=False)
         args = off["NVRAM"]["Add"][bp.BOOT_ARGS_GUID]["boot-args"]
         assert "-v" not in args.split()
         assert off["Kernel"]["Patch"] == []
+
+    def test_printf_patches_keep_unrelated_and_do_not_duplicate(self):
+        cfg = config()
+        cfg["Kernel"]["Patch"] = [
+            {"Comment": "unrelated", "Enabled": True},
+            {"Comment": bp.AHCI_PATCH_COMMENT, "Enabled": True,
+             "Identifier": bp.AHCI_IDENTIFIER, "Find": bp.AHCI_FIND,
+             "Replace": bp.AHCI_REPLACE},
+        ]
+        new, _ = bp.apply_boot_profile(cfg, tahoe())
+        comments = [p["Comment"] for p in new["Kernel"]["Patch"]]
+        assert comments == ["unrelated", bp.AHCI_PATCH_COMMENT,
+                            bp.NX_PATCH_COMMENT]
+        off, _ = bp.apply_boot_profile(new, tahoe(), minimal=False,
+                                       verbose=False)
+        assert [p["Comment"] for p in off["Kernel"]["Patch"]] == [
+            "unrelated"]
 
     def test_disabled_plist(self):
         tmp_path = Path(tempfile.mkdtemp())
@@ -173,9 +224,20 @@ class BootProfileTest(unittest.TestCase):
         cfg, _ = bp.apply_boot_profile(config(), tahoe())
         plan = bp.kext_files_plan(efi, cfg, tahoe_dir)
         assert [b for b, *_ in plan] == [
-            "ForbiddenItlwm.kext", "IntelBluetoothFirmware.kext"]
+            "IntelBluetoothFirmware.kext"]
         assert bp.copy_kext_files(plan) == [
-            "ForbiddenItlwm.kext", "IntelBluetoothFirmware.kext"]
+            "IntelBluetoothFirmware.kext"]
+        assert bp.kext_files_plan(efi, cfg, tahoe_dir) == []
+        # Downgraded Lilu (hao generic) is restored from Tahoe.
+        for tree, version in ((tahoe_dir, "1.7.3"),
+                              (efi / "OC-GoldenGate", "1.7.2")):
+            info = tree / "Kexts/Lilu.kext/Contents/Info.plist"
+            info.parent.mkdir(parents=True, exist_ok=True)
+            info.write_bytes(plistlib.dumps(
+                {"CFBundleShortVersionString": version}))
+        plan = bp.kext_files_plan(efi, cfg, tahoe_dir)
+        assert [b for b, *_ in plan] == ["Lilu.kext"]
+        assert bp.copy_kext_files(plan) == ["Lilu.kext"]
         assert bp.kext_files_plan(efi, cfg, tahoe_dir) == []
 
     def test_quiet_intelcommpage(self):
@@ -203,12 +265,12 @@ class BootProfileTest(unittest.TestCase):
         daemon = data / "Library/LaunchDaemons" \
             / "local.hao.skip-hello.plist"
         daemon.parent.mkdir(parents=True)
-        daemon.write_bytes(b"plist")
+        (daemon.parent / "local.hao.skip-hello.plist"
+         ".ggpatcher-disabled").write_bytes(b"plist")
         (data / "Users/Shared").mkdir(parents=True)
         (data / ".Spotlight-V100").mkdir()
         (data / ".Spotlight-V100/index").write_bytes(b"x")
         (data / "private/tmp").mkdir(parents=True)
-        (data / "private/tmp/.skipHello").write_bytes(b"")
         (data / "private/etc").mkdir(parents=True)
         os.symlink("/var/db/timezone/zoneinfo/US/Pacific",
                    data / "private/etc/localtime")
@@ -227,10 +289,17 @@ class BootProfileTest(unittest.TestCase):
             data, exclude_volume_uuids=[uuid], timezone="Asia/Tokyo",
             host_prefs=host_prefs)
         assert changes
-        assert not daemon.exists()
-        assert (daemon.parent / "local.hao.skip-hello.plist"
-                ".ggpatcher-disabled").exists()
-        assert not (data / "private/tmp/.skipHello").exists()
+        assert daemon.exists()          # skip-hello restored
+        assert not (daemon.parent / "local.hao.skip-hello.plist"
+                    ".ggpatcher-disabled").exists()
+        assert (data / "private/tmp/.skipHello").exists()
+        retry = data / "Library/LaunchDaemons" \
+            / "local.ggpatcher.bluetooth-retry.plist"
+        assert retry.exists()
+        retry_plist = plistlib.loads(retry.read_bytes())
+        assert retry_plist["Label"] == bp.BT_RETRY_LABEL
+        assert "bluetoothExternalDongleFailed=%00" in \
+            retry_plist["ProgramArguments"][2]
         assert not (data / ".Spotlight-V100").exists()
         fstab = (data / "private/etc/fstab").read_text()
         assert f"UUID={uuid} none apfs rw,noauto" in fstab

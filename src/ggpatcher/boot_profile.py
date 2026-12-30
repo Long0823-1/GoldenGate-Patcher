@@ -25,24 +25,79 @@ this profile does about each (user decision 2026-12-30: fix all):
   -crypt_force_avx when CryptexFixup is loaded) plus -v for the
   first boot (user standard; the printf flood that made -v
   unusable is silenced below).
-- Network kexts were all off: ForbiddenItlwm/itlwm and
-  RealtekRTL8111 are enabled (files copied from Tahoe's tree by
-  the caller when missing, ESP space ensured automatically).
-  OCLP Wi-Fi/Bluetooth patches stay selectable, default off
-  (user decision); AirportBrcmFixup is the only OCLP marker.
+- Network kexts were all off: RealtekRTL8111 is enabled (files
+  copied from Tahoe's tree by the caller when missing, ESP space
+  ensured automatically). OCLP Wi-Fi/Bluetooth patches stay
+  selectable, default off (user decision); AirportBrcmFixup is
+  the only OCLP marker.
 - bluetoothd/searchpartyd/mds stay ENABLED (user decision):
   disabled.plist entries are removed and the Tahoe Bluetooth
-  kext stack is enabled so bluetoothd has hardware.
+  kext stack is enabled so bluetoothd has hardware. Measured
+  2026-12-30 (IdeaPad, GG launchd log): the first bluetoothd
+  ran 13.3 s and exit(1)ed, every later run exit(1)ed in
+  ~0.4 s every 10 s -- the first-boot HCI miss that sets
+  bluetoothExternalDongleFailed=%01, after which bluetoothd
+  falls back to a placeholder chipset and never retries the
+  Intel controller until the flag is cleared (macOS27-
+  HacktinMac issue 21, same GG build). The AppleKeyStore
+  "unexpected session uid: -1" line is that loop seen before
+  any user session exists, not a keystore fault. Two Tahoe
+  builds fed the miss and are gated to Darwin 25
+  (MaxKernel 25.99.99, disabled here): BTLEAdvFixup 0.9.15
+  (its bluetoothd patch patterns are macOS 26.7.x builds and
+  its USB HCI hooks still install on Darwin 27) and
+  ForbiddenItlwm 0.8.0 (it refuses to start off Tahoe:
+  "this kext is for macOS Tahoe"). IntelBluetoothFirmware +
+  BlueToolFixup stay enabled, so Bluetooth itself is usable;
+  BLE advertising/AirDrop and Intel Wi-Fi wait for Darwin 27
+  builds (e.g. Eric-BlueToolFixup, macOS 14-27, which also
+  forbids IntelBTPatcher alongside -- so IntelBTPatcher is
+  kept disabled). The GG config also guarantees the NVRAM
+  pair bluetoothExternalDongleFailed=00 /
+  bluetoothInternalControllerInfo=14 zero bytes in Add+Delete
+  (every GG boot clears a flag a previous GG boot set), and
+  the Data side installs a bounded one-shot retry daemon
+  that clears the flag and kickstarts bluetoothd once if the
+  first-boot miss still happens. hao's generic post also
+  downgraded Lilu 1.7.3->1.7.2 and VirtualSMC 1.3.9->1.3.8
+  versus Tahoe; the kext copy plan now restores Tahoe's
+  newer copies instead of only filling missing files.
 - Console printf flood: the kernel prints "Data/Stack execution
   not permitted" on every NX fault (hao's design) and
   IntelCommpage printed on every exec. A Kernel.Patch silences
   the NX format string (unique in the BootKC, measured) and the
   hot IntelCommpage format strings are quieted in place with a
   provenance record (hao-patcher source gates them behind
-  ic_debug=1 for future rebuilds).
-- Data side (apply_data_side): skip-hello daemon disabled while
-  no user exists (it can stop Setup Assistant progressing),
-  Spotlight index reset on the GG Data volume, Tahoe volumes
+  ic_debug=1 for future rebuilds). AppleAHCIPort likewise logs
+  "AbortCommands::5382:Port 1 - called, deviceWithError 0,
+  errCode = 0xe0030005" about once a second for the empty
+  optical drive on SATA Port 1 (known since Ventura 13.3 on
+  ATAPI drives; also on Tahoe, where it only fills the log, but
+  on the verbose GG console it slows boot). A second
+  Kernel.Patch, targeted at com.apple.driver.AppleAHCIPort,
+  zeroes the first byte of that one format string -- the exact
+  string "[AHCI][PRT][%08X] %s::%d:Port %d - called,
+  deviceWithError %d, errCode = 0x%08x\\n", identical in the
+  Darwin 27.0-27.4 AppleAHCIPort (blacktop/symbolicator string
+  tables) -- so the log call prints nothing while
+  AbortCommands itself, and every other AHCI log, is unchanged.
+  The often-copied 40600200 -> 00000000 AppleAHCIPort patch is
+  NOT used: it is the SATA hotplug-enable / ALPM IO-error fix
+  (it makes drives removable and breaks disk sleep), and the
+  Ventura DVD-spam reporter tried it without success; an SSDT
+  disabling the ACPI port device was likewise ineffective
+  (AppleAHCIPort enumerates ports from the controller).
+- Data side (apply_data_side): while no user exists the
+  skip-hello daemon is restored and /private/tmp/.skipHello
+  is created -- measured 2026-12-30 with both removed,
+  loginwindow/WindowServer ran but no user/248 (Setup
+  Assistant) session was ever created, i.e. the Metal-only
+  hello/language screen is where first boot stalls (hao
+  own-opencore notes: touch .skipHello until Setup is done;
+  the generic image completes Setup with it). An empty
+  prev-lang:kbd is dropped from the GG config so the real
+  NVRAM language survives. Spotlight index reset on the GG
+  Data volume, Tahoe volumes
   excluded from GG by fstab noauto entries (GG-side only; Tahoe
   Spotlight untouched), timezone and hostnames inherited from
   Tahoe (the GG defaults US/Pacific and a generic hostname feed
@@ -50,8 +105,9 @@ this profile does about each (user decision 2026-12-30: fix all):
   preferences dropped.
 
 Everything is reversible: ``minimal=False`` removes -v and the
-NX patch; identity/quirks/boot-args merging from Tahoe is kept
-(it is the standard GG generation), kext enablement otherwise
+NX/AHCI patches; identity/quirks/boot-args merging from Tahoe
+is kept (it is the standard GG generation), kext enablement
+otherwise
 follows the Tahoe selection.
 """
 from __future__ import annotations
@@ -86,18 +142,45 @@ BLUETOOTH_KEXTS = {
 }
 WIFI_BT_KEXTS = WIFI_KEXTS | BLUETOOTH_KEXTS | OCLP_KEXTS
 
+# Tahoe-build-only kexts (MinKernel 25.0.0 on the IdeaPad):
+# BTLEAdvFixup's bluetoothd patterns are macOS 26.7.x builds,
+# ForbiddenItlwm refuses to start off Tahoe, SimpleHDA is a
+# Tahoe audio build. On Darwin 27 they are gated off
+# (MaxKernel 25.99.99) instead of force-loaded by
+# -lilubetaall; Bluetooth/Wi-Fi return via Darwin 27 builds.
+TAHOE_ONLY_KEXTS = {
+    "BTLEAdvFixup.kext", "ForbiddenItlwm.kext", "SimpleHDA.kext",
+}
+TAHOE_MAX_KERNEL = "25.99.99"
+
+# IntelBTPatcher hooks the same bluetoothd/USB paths as
+# BlueToolFixup/BTLEAdvFixup; enabling it alongside breaks
+# Bluetooth (Eric-BlueToolFixup install notes). Kept disabled.
+CONFLICT_KEXTS = {"IntelBTPatcher.kext"}
+
+# NVRAM pair BlueToolFixup needs for Intel Bluetooth, in
+# Add+Delete so every GG boot clears a dongle-failed flag a
+# previous GG boot set (see module docstring).
+BT_NVRAM_VARS = {
+    "bluetoothExternalDongleFailed": b"\x00",
+    "bluetoothInternalControllerInfo": b"\x00" * 14,
+}
+
 # Tahoe-proven kexts an earlier profile disabled before first GUI
 # arrival; they are re-enabled to match Tahoe.
 NONESSENTIAL_KEXTS = {
-    "AppleALC.kext", "SimpleHDA.kext", "BrightnessKeys.kext",
+    "AppleALC.kext", "BrightnessKeys.kext",
     "VPXFixup.kext", "YogaSMC.kext",
     "SMCLightSensor.kext", "SMCSuperIO.kext", "SMCProcessor.kext",
 }
 
 # launchd labels kept enabled by default; disabled only when
-# services=False is explicitly selected.
+# services=False is explicitly selected. searchpartyd's real
+# label carries the icloud prefix (GG launchd log, measured);
+# the bare form is kept so a stale entry is still cleared.
 SERVICE_LABELS = (
     "com.apple.bluetoothd",
+    "com.apple.icloud.searchpartyd",
     "com.apple.searchpartyd",
     "com.apple.metadata.mds",
 )
@@ -116,6 +199,33 @@ NX_PATCH_COMMENT = ("hao: silence Data/Stack execution printf "
                     "(NX flood)")
 NX_FIND = b"Data/Stack execution not permitted"
 NX_REPLACE = b"\x00ata/Stack execution not permitted"
+
+# AppleAHCIPort AbortCommands log flood (empty optical drive,
+# ~1/sec since Ventura 13.3; see module docstring). The Find is
+# the exact format string from the Darwin 27.0-27.4
+# AppleAHCIPort string tables (blacktop/symbolicator), minus
+# the trailing newline; zeroing its first byte makes the log
+# call print nothing. Identifier is the kext, not "kernel":
+# the string lives in AppleAHCIPort, and OpenCore patches the
+# named kext in the kernel collection. Darwin 27 only, like
+# the NX patch: on Tahoe the same line is log noise only and
+# Tahoe's config is never touched by this profile.
+AHCI_PATCH_COMMENT = ("hao: silence AHCI AbortCommands printf "
+                      "(empty optical drive flood)")
+AHCI_IDENTIFIER = "com.apple.driver.AppleAHCIPort"
+AHCI_FIND = (b"[AHCI][PRT][%08X] %s::%d:Port %d - called, "
+             b"deviceWithError %d, errCode = 0x%08x")
+AHCI_REPLACE = b"\x00" + AHCI_FIND[1:]
+
+# (comment, identifier, find, replace, report label) for every
+# printf-flood Kernel.Patch this profile manages.
+PRINTF_PATCHES = (
+    (NX_PATCH_COMMENT, "kernel", NX_FIND, NX_REPLACE,
+     "Data/Stack execution printf抑制 (NX洪水対策、Darwin 27限定)"),
+    (AHCI_PATCH_COMMENT, AHCI_IDENTIFIER, AHCI_FIND, AHCI_REPLACE,
+     "AHCI AbortCommands printf抑制 (空光学ドライブ洪水対策、"
+     "AppleAHCIPort、Darwin 27限定)"),
+)
 
 # IntelCommpage format strings printed per exec / per fault.
 COMMPAGE_HOT_STRINGS = (
@@ -241,31 +351,79 @@ def _merged_boot_args(new: dict, tahoe, *, minimal, bt_on,
             report.changes.append(
                 "boot-args: -v 追加 (初回verbose標準、"
                 "printf洪水は抑制済み)")
-        if bt_on and "-btleadv" not in args and any(
-                e.get("BundlePath", "").rsplit("/", 1)[-1]
-                == "BTLEAdvFixup.kext"
-                for e in new.get("Kernel", {}).get("Add", [])):
+        # -btleadv only with an enabled BTLEAdvFixup; the Tahoe
+        # build is gated off on Darwin 27 (TAHOE_ONLY_KEXTS),
+        # so the flag goes with it.
+        btleadv_on = bt_on and any(
+            e.get("BundlePath", "").rsplit("/", 1)[-1]
+            == "BTLEAdvFixup.kext" and e.get("Enabled")
+            for e in new.get("Kernel", {}).get("Add", []))
+        if btleadv_on and "-btleadv" not in args:
             args.append("-btleadv")
             report.changes.append(
-                "boot-args: -btleadv 追加 (Bluetooth on)")
-        if not bt_on and "-btleadv" in args:
+                "boot-args: -btleadv 追加 (BTLEAdvFixup有効)")
+        if not btleadv_on and "-btleadv" in args:
             args.remove("-btleadv")
-            report.changes.append(
-                "boot-args: -btleadv 除去 (Bluetooth off)")
+            # Report only a real GG change; -btleadv inherited
+            # from Tahoe's base every run is not one
+            # (idempotent re-apply must report no changes).
+            if "-btleadv" in _boot_args(new):
+                report.changes.append(
+                    "boot-args: -btleadv 除去 "
+                    "(BTLEAdvFixupはTahoeビルドのためGGでは無効)")
     elif "-v" in args and not verbose:
         args.remove("-v")
         report.changes.append("boot-args: -v 除去")
     return args
 
 
-def _nx_patch_entry() -> dict:
+def _printf_patch_entry(comment, identifier, find, replace) -> dict:
     return {
-        "Arch": "x86_64", "Base": "", "Comment": NX_PATCH_COMMENT,
-        "Count": 1, "Enabled": True, "Find": NX_FIND,
-        "Identifier": "kernel", "Limit": 0, "Mask": b"",
+        "Arch": "x86_64", "Base": "", "Comment": comment,
+        "Count": 1, "Enabled": True, "Find": find,
+        "Identifier": identifier, "Limit": 0, "Mask": b"",
         "MaxKernel": "27.99.99", "MinKernel": "27.0.0",
-        "Replace": NX_REPLACE, "ReplaceMask": b"", "Skip": 0,
+        "Replace": replace, "ReplaceMask": b"", "Skip": 0,
     }
+
+
+def _ensure_bt_nvram(new: dict, report) -> None:
+    """Guarantee the Intel Bluetooth NVRAM pair in Add+Delete.
+
+    Delete is what makes OpenCore rewrite the variables on
+    every GG boot, clearing a bluetoothExternalDongleFailed=%01
+    a previous GG boot set after its first HCI miss; without
+    it bluetoothd loops on the placeholder chipset. The
+    misspelled lowercase variant is deleted too (it is what
+    some configs wrote). An empty prev-lang:kbd is dropped so
+    the real NVRAM language (Setup Assistant's) survives."""
+    nvram = new.setdefault("NVRAM", {})
+    add = nvram.setdefault("Add", {}).setdefault(
+        BOOT_ARGS_GUID, {})
+    delete = nvram.setdefault("Delete", {}).setdefault(
+        BOOT_ARGS_GUID, [])
+    changed = False
+    for name, value in BT_NVRAM_VARS.items():
+        if add.get(name) != value:
+            add[name] = value
+            changed = True
+        if name not in delete:
+            delete.append(name)
+            changed = True
+    if "bluetoothinternalControllerinfo" not in delete:
+        delete.append("bluetoothinternalControllerinfo")
+        changed = True
+    if changed:
+        report.changes.append(
+            "NVRAM: bluetoothExternalDongleFailed=00 / "
+            "bluetoothInternalControllerInfo をAdd+Deleteへ"
+            " (GG起動毎にdongle-failedを解除、bluetoothd"
+            "再起動ループ対策)")
+    if add.get("prev-lang:kbd") in ("", b""):
+        del add["prev-lang:kbd"]
+        report.changes.append(
+            "NVRAM: 空のprev-lang:kbdを除去 "
+            "(実NVRAMの言語をSetup Assistantへ残す)")
 
 
 def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
@@ -290,7 +448,20 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
             base = bundle.rsplit("/", 1)[-1]
             want = None
             kind = ""
-            if base in BLUETOOTH_KEXTS:
+            if base in TAHOE_ONLY_KEXTS:
+                want = False
+                kind = ("Tahoeビルド限定 (Darwin 27では"
+                        "bluetoothd/Wi-Fiを壊すため無効、"
+                        "MaxKernel 25.99.99)")
+                if entry.get("MaxKernel") != TAHOE_MAX_KERNEL:
+                    entry["MaxKernel"] = TAHOE_MAX_KERNEL
+                    report.changes.append(
+                        f"kext MaxKernel={TAHOE_MAX_KERNEL}: "
+                        f"{bundle} ({kind})")
+            elif base in CONFLICT_KEXTS:
+                want = False
+                kind = "BlueToolFixupと競合 (併用禁止)"
+            elif base in BLUETOOTH_KEXTS:
                 want, kind = bt_on, "Bluetooth (Tahoe構成流用)"
             elif base in OCLP_KEXTS:
                 want, kind = oclp_wifi_bt, "OCLP Wi-Fi/Bluetooth"
@@ -306,21 +477,25 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
                     f"kext {'有効化' if want else '無効化'}: "
                     f"{bundle} ({kind})")
         patches = new.setdefault("Kernel", {}).setdefault("Patch", [])
-        if not any(p.get("Comment") == NX_PATCH_COMMENT
-                   for p in patches if isinstance(p, dict)):
-            patches.append(_nx_patch_entry())
-            report.changes.append(
-                "Kernel.Patch追加: Data/Stack execution printf抑制 "
-                "(NX洪水対策、Darwin 27限定)")
+        for comment, identifier, find, replace, label \
+                in PRINTF_PATCHES:
+            if not any(p.get("Comment") == comment
+                       for p in patches if isinstance(p, dict)):
+                patches.append(_printf_patch_entry(
+                    comment, identifier, find, replace))
+                report.changes.append(
+                    f"Kernel.Patch追加: {label}")
+        _ensure_bt_nvram(new, report)
     else:
         patches = new.get("Kernel", {}).get("Patch", [])
+        comments = {c for c, *_ in PRINTF_PATCHES}
         kept = [p for p in patches
                 if not (isinstance(p, dict)
-                        and p.get("Comment") == NX_PATCH_COMMENT)]
+                        and p.get("Comment") in comments)]
         if len(kept) != len(patches):
             new["Kernel"]["Patch"] = kept
             report.changes.append(
-                "Kernel.Patch除去: NX printf抑制")
+                "Kernel.Patch除去: NX/AHCI printf抑制")
     args = _merged_boot_args(new, tahoe_config, minimal=minimal,
                              bt_on=bt_on, verbose=verbose,
                              report=report)
@@ -375,10 +550,32 @@ def write_disabled_plist(data_root: Path, *, minimal: bool = True,
     return path, changes
 
 
+# hao's generic post overwrites these with older payload
+# copies (measured: Lilu 1.7.3->1.7.2, VirtualSMC
+# 1.3.9->1.3.8); Tahoe's newer copy wins when present.
+RESTORE_NEWER_KEXTS = {"Lilu.kext", "VirtualSMC.kext"}
+
+
+def _kext_version(bundle_dir: Path):
+    info = Path(bundle_dir) / "Contents" / "Info.plist"
+    try:
+        version = plistlib.loads(
+            info.read_bytes()).get("CFBundleShortVersionString")
+    except Exception:
+        return None
+    parts = []
+    for piece in str(version or "").split("."):
+        if not piece.isdigit():
+            return None
+        parts.append(int(piece))
+    return tuple(parts) if parts else None
+
+
 def kext_files_plan(efi_dir: Path, gg_config: dict,
                     tahoe_dir: Path):
     """Enabled top-level kext entries whose files are missing from
-    OC-GoldenGate/Kexts but present in Tahoe's tree.
+    OC-GoldenGate/Kexts but present in Tahoe's tree, plus
+    RESTORE_NEWER_KEXTS whose GG copy is older than Tahoe's.
     Returns [(bundle, src, dst, size_bytes)]."""
     out = []
     gg_kexts = Path(efi_dir) / "OC-GoldenGate" / "Kexts"
@@ -388,10 +585,17 @@ def kext_files_plan(efi_dir: Path, gg_config: dict,
             continue
         dst = gg_kexts / bundle
         src = Path(tahoe_dir) / "Kexts" / bundle
-        if not dst.exists() and src.is_dir():
-            size = sum(f.stat().st_size
-                       for f in src.rglob("*") if f.is_file())
-            out.append((bundle, src, dst, size))
+        if not src.is_dir():
+            continue
+        if dst.exists():
+            if bundle not in RESTORE_NEWER_KEXTS:
+                continue
+            have, want = _kext_version(dst), _kext_version(src)
+            if have is None or want is None or want <= have:
+                continue
+        size = sum(f.stat().st_size
+                   for f in src.rglob("*") if f.is_file())
+        out.append((bundle, src, dst, size))
     return out
 
 
@@ -421,6 +625,11 @@ def copy_kext_files(plan) -> list:
     done = []
     for bundle, src, dst, _size in plan:
         dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            # RESTORE_NEWER_KEXTS downgrade repair: replace the
+            # older GG copy with Tahoe's (ESP backup is the
+            # caller's, taken before applying).
+            shutil.rmtree(dst)
         shutil.copytree(src, dst)
         done.append(bundle)
     return done
@@ -527,6 +736,39 @@ def _host_names(source_prefs: Path) -> dict:
             if system.get(k)}
 
 
+# One-shot first-boot Bluetooth retry (macOS27-HacktinMac
+# issue 21 workaround, verified live there): if the first
+# bluetoothd HCI init misses and sets
+# bluetoothExternalDongleFailed=%01, clear it and kickstart
+# bluetoothd once, instead of looping on the placeholder
+# chipset until reboot. Bounded: polls for ~2 minutes, acts
+# at most once, exits either way. Installed only while
+# services are enabled; bluetoothd itself stays enabled.
+BT_RETRY_LABEL = "local.ggpatcher.bluetooth-retry"
+BT_RETRY_SCRIPT = (
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 "
+    "19 20 21 22 23 24; do sleep 5; "
+    "v=$(/usr/sbin/nvram bluetoothExternalDongleFailed "
+    "2>/dev/null); case \"$v\" in *%01*) "
+    "/usr/sbin/nvram bluetoothExternalDongleFailed=%00; "
+    "/bin/launchctl kickstart -k system/com.apple.bluetoothd; "
+    "exit 0;; esac; done")
+
+
+def _bt_retry_plist() -> bytes:
+    return plistlib.dumps({
+        "Label": BT_RETRY_LABEL,
+        "ProgramArguments": ["/bin/sh", "-c", BT_RETRY_SCRIPT],
+        "RunAtLoad": True,
+        "LaunchOnlyOnce": True,
+    })
+
+
+def _bt_retry_path(data_root: Path) -> Path:
+    return Path(data_root) / "Library/LaunchDaemons" \
+        / f"{BT_RETRY_LABEL}.plist"
+
+
 def data_side_plan(data_root: Path, *, minimal: bool = True,
                    services: bool = True,
                    exclude_volume_uuids=(),
@@ -542,14 +784,23 @@ def data_side_plan(data_root: Path, *, minimal: bool = True,
     if not minimal:
         return changes
     if not _setup_done(data_root):
-        daemon = data_root / "Library/LaunchDaemons" \
-            / "local.hao.skip-hello.plist"
-        if daemon.is_file():
+        disabled_daemon = data_root / "Library/LaunchDaemons" \
+            / "local.hao.skip-hello.plist.ggpatcher-disabled"
+        if disabled_daemon.is_file():
             changes.append(
-                "skip-hello無効化 (ユーザ未作成: Setup Assistantを"
-                "止めない)")
-        if (data_root / "private/tmp/.skipHello").exists():
-            changes.append(".skipHello除去")
+                "skip-hello復元 (ユーザ未作成: Metal必須の"
+                "hello画面でSetup Assistantが止まる対策)")
+        if not (data_root / "private/tmp/.skipHello").exists():
+            changes.append(
+                ".skipHello作成 (言語選択を非Metal表示へ)")
+    if services:
+        retry = _bt_retry_path(data_root)
+        if not retry.is_file() \
+                or retry.read_bytes() != _bt_retry_plist():
+            changes.append(
+                "bluetooth-retry daemon設置 (初回HCI失敗で"
+                "dongle-failedが立ったら1回だけ解除+"
+                "bluetoothd再起動、bluetoothdは有効維持)")
     if spotlight_reset and (data_root / ".Spotlight-V100").exists():
         changes.append(
             "Spotlight索引リセット (GG Data .Spotlight-V100削除、"
@@ -607,14 +858,25 @@ def apply_data_side(data_root: Path, *, minimal: bool = True,
     if not _setup_done(data_root):
         daemon = data_root / "Library/LaunchDaemons" \
             / "local.hao.skip-hello.plist"
-        if daemon.is_file():
-            daemon.rename(daemon.with_name(
-                "local.hao.skip-hello.plist.ggpatcher-disabled"))
-            changes.append("skip-hello無効化 (ユーザ未作成)")
+        disabled_daemon = daemon.with_name(
+            "local.hao.skip-hello.plist.ggpatcher-disabled")
+        if disabled_daemon.is_file() and not daemon.is_file():
+            disabled_daemon.rename(daemon)
+            changes.append("skip-hello復元 (ユーザ未作成)")
         skip = data_root / "private/tmp/.skipHello"
-        if skip.exists():
-            skip.unlink()
-            changes.append(".skipHello除去")
+        if not skip.exists():
+            skip.parent.mkdir(parents=True, exist_ok=True)
+            skip.write_bytes(b"")
+            changes.append(".skipHello作成")
+    if services:
+        retry = _bt_retry_path(data_root)
+        if not retry.is_file() \
+                or retry.read_bytes() != _bt_retry_plist():
+            retry.parent.mkdir(parents=True, exist_ok=True)
+            retry.write_bytes(_bt_retry_plist())
+            changes.append(
+                "bluetooth-retry daemon設置 "
+                "(dongle-failed解除+bluetoothd再起動を1回だけ)")
     if spotlight_reset:
         index = data_root / ".Spotlight-V100"
         if index.exists():

@@ -189,7 +189,7 @@ struct ContentView: View {
             + "ネットワーク/Bluetooth kext有効化、"
             + "OCLP Wi-Fi/Bluetoothパッチ\(oclp)、"
             + "bluetoothd/searchpartyd/mds\(services)、"
-            + "printf洪水抑制、skip-hello無効化(ユーザ未作成時)、"
+            + "printf洪水抑制、Tahoe限定BT/Wi-Fi kextをDarwin25へ限定、skip-hello復元(ユーザ未作成時)、"
             + "Spotlight索引リセットを適用します。"
             + "適用前にESP全体をバックアップします。"
     }
