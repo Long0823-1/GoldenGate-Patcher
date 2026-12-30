@@ -514,6 +514,12 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
                         report.changes.append(
                             f"kext {key}={value}: {bundle} "
                             f"({kind})")
+            elif base == "AirportItlwm.kext":
+                # wifi_alt=none must actually disable it
+                # (measured 2026-12-30: plan said no diff with
+                # AirportItlwm still enabled).
+                want = False
+                kind = "代替Wi-Fiなし (明示指定で無効化)"
             elif base in TAHOE_ONLY_KEXTS:
                 want = False
                 kind = ("Tahoeビルド限定 (Darwin 27では"
