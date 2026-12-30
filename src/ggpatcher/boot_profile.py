@@ -618,7 +618,19 @@ def apply_data_side(data_root: Path, *, minimal: bool = True,
     if spotlight_reset:
         index = data_root / ".Spotlight-V100"
         if index.exists():
-            shutil.rmtree(index)
+            try:
+                shutil.rmtree(index)
+            except OSError:
+                # The running system's mds holds the store open /
+                # recreates files under it. mdutil -E erases the
+                # index through mds itself (root), then removal
+                # succeeds; indexing stays enabled for GG boot.
+                mdutil = shutil.which("mdutil")
+                if mdutil:
+                    subprocess.run(
+                        [mdutil, "-E", str(data_root)],
+                        capture_output=True)
+                shutil.rmtree(index, ignore_errors=True)
             changes.append("Spotlight索引リセット (GG Data)")
     uuids = [u for u in exclude_volume_uuids if u]
     if uuids:
