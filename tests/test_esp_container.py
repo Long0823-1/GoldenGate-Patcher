@@ -295,7 +295,7 @@ class SeparateConfigTest(unittest.TestCase):
             555745280, 103809024)
         self.assertEqual(
             dev,
-            r"PciRoot(0x0)/Pci(0x17,0x0)/Sata(0x0,0xFFFF,0x0)"
+            r"PciRoot(0x0)/Pci(0x17,0x0)/Sata(0x0,0x0,0x0)"
             r"/HD(2,GPT,A602F884-CE3C-4431-BB59-2C712E8074CA,"
             r"0x109000,0x31800)/\EFI\OC-GoldenGate\OpenCore.efi")
         merged, added = esp.add_chainload_entry(tahoe_config(), dev)

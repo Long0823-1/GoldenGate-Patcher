@@ -298,12 +298,16 @@ BLESS_OVERRIDE_PATH = "\\EFI\\OC-GoldenGate\\OpenCore.efi"
 def chainload_device_path(partition_index: int, partition_guid: str,
                           offset_bytes: int, size_bytes: int,
                           pci_path: str = "PciRoot(0x0)/Pci(0x17,0x0)"
-                                          "/Sata(0x0,0xFFFF,0x0)",
+                                          "/Sata(0x0,0x0,0x0)",
                           block_size: int = 512) -> str:
     """UEFI device path of EFI/OC-GoldenGate/OpenCore.efi on the ESP.
 
     partition_guid/offset/size come from `diskutil info -plist` on
     the ESP (DiskUUID, PartitionMapPartitionOffset, IOKitSize).
+    The SATA node must match the firmware's own device path exactly:
+    on IdeaPad 320 the boot-device-path carries Sata(0x0,0x0,0x0)
+    (port-multiplier port 0, not the 0xFFFF in many examples), and
+    0xFFFF made LoadImage fail with Not Found (2026-12-30).
     """
     return (f"{pci_path}/HD({partition_index},GPT,{partition_guid},"
             f"0x{offset_bytes // block_size:X},"
@@ -436,6 +440,9 @@ def make_golden_gate_config(tahoe_config: dict,
     # identity and the chainloaded instance returns straight to the
     # first picker (measured on IdeaPad 320, 2026-12-30).
     config["Misc"]["Boot"]["InstanceIdentifier"] = "GoldenGate"
+    # Keep the picker to the systems themselves; Recovery (dmg) and
+    # tools stay behind the spacebar (measured clutter, 2026-12-30).
+    config["Misc"]["Boot"]["HideAuxiliary"] = True
     return config, report
 
 
@@ -489,6 +496,9 @@ def add_chainload_entry(config: dict,
     boot = misc.setdefault("Boot", {})
     if boot.get("InstanceIdentifier") in (None, "", "GoldenGate"):
         boot["InstanceIdentifier"] = "Tahoe"
+        changed = True
+    if boot.get("HideAuxiliary") is not True:
+        boot["HideAuxiliary"] = True
         changed = True
     return merged, changed
 
