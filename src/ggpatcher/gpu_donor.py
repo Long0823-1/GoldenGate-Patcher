@@ -471,9 +471,7 @@ def find_ipsw_tool(explicit: str = "") -> Path | None:
     if found:
         return Path(found)
     home = Path.home()
-    for cand in sorted(
-            (home / "gg-build/gpu-donor/tools/ipsw"),
-            ):
+    for cand in (home / "gg-build/gpu-donor/tools/ipsw",):
         if cand.is_file():
             return cand
     store = home / "gg-build/store/inputs"
