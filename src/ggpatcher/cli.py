@@ -1511,9 +1511,14 @@ def cmd_pipeline_picker(args) -> int:
             record["visibility_written"] += report.written
             print(f"{label} {role}: {hide_id}:Disabled を適用 "
                   f"({len(report.written)}ファイル更新)")
-    marker_dir.mkdir(parents=True, exist_ok=True)
-    (marker_dir / "picker-applied.json").write_text(
-        json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+    try:
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        (marker_dir / "picker-applied.json").write_text(
+            json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        # Marker dir may be root-owned from a GUI pipeline run;
+        # the picker itself is already applied, so warn only.
+        print(f"警告: picker記録を書けません ({exc})")
     print("ピッカー絞り込み完了: TahoeピッカーにはTahoeのみ、"
           "Golden GateピッカーにはGolden Gateのみ表示されます "
           "(スペースキーでも他方は出ません)。")
