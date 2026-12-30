@@ -81,8 +81,10 @@ def _set_boot_args(config: dict, args: list) -> None:
     guid["boot-args"] = " ".join(args)
 
 
-OCLP_MARKER_KEXTS = {"AirportBrcmFixup.kext", "BlueToolFixup.kext",
-                     "BrcmPatchRAM3.kext"}
+# AirportBrcmFixup only: BlueToolFixup/BrcmPatchRAM are ordinary
+# Bluetooth fixups (the IdeaPad Tahoe enables BlueToolFixup with
+# no OCLP root patch at all, measured 2026-12-30).
+OCLP_MARKER_KEXTS = {"AirportBrcmFixup.kext"}
 
 
 def infer_oclp_wifi_bt(tahoe_config: dict) -> bool:
