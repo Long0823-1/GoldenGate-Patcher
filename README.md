@@ -68,7 +68,12 @@ kext/ブートファイル + OCLP + hao-runtime による ARM 専用プログラ
 - 安全ゲートは維持されます。対象コンテナは明示確認必須、kit が
   コンテナ対象モード (`capabilities.partition_target`) を宣言して
   いない、または上流コミット記録が pin と一致しない場合、組立前に
-  rc=3 で停止します。Tahoe を消す経路はありません。
+  rc=3 で停止します。組立の書き込み先は ESP の
+  `EFI/OC-GoldenGate/` のみで、Tahoe 側 `EFI/OC/` へは書きません。
+  そのため組立前に `EFI/OC-GoldenGate` が実ディレクトリ
+  (config.plist 付き) として実在し、Tahoe 側 `EFI/OC` と別物で
+  あることを確認し、無ければ rc=3 で停止します (hao-assemble
+  側でも同じガードが働きます)。Tahoe を消す経路はありません。
 - LSM 側の方式は VM (QEMU + reims-vgpu) で Golden Gate 27.2.1 の
   インストール完走・デスクトップ到達・Metal 動作まで実証済みです。
 - hao-patcher 側のコンテナ対象モードは、新構成 (Go) への移植作業中

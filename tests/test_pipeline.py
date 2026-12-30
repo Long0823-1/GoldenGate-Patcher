@@ -451,7 +451,10 @@ class AssembleRunTest(unittest.TestCase):
                     opts(), work, execute=True,
                     confirm_container="disk1", runner=runner,
                     is_root=True, original_user="alice",
-                    assemble_checker=lambda o: ("disk3", ""))
+                    assemble_checker=lambda o: ("disk3", ""),
+                    # ESP/OC-GoldenGate gate is covered by
+                    # GoldenGateOCGateTest; no ESP exists here.
+                    gate_checker=lambda o, w: "")
             self.assertEqual(rc, 0)
             assemble = [c for c, _ in calls
                         if "hao-assemble" in c[0]][0]
@@ -640,7 +643,7 @@ class CarrierGateTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("outputs", problems[0])
         self.assertIn("producer形式", problems[0])
-        # The current pin (hao-patcher 7af1a72b) accepts both forms,
+        # The current pin (hao-patcher 31b86234) accepts both forms,
         # so the existing kit is usable without re-staging.
         self.assertTrue(
             self.pins["hao-patcher"]["carrier_outputs_form_accepted"])
@@ -675,3 +678,91 @@ class CarrierGateTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(
             self.upstream.declarations_path(self.kit).exists())
+
+
+class GoldenGateOCGateTest(unittest.TestCase):
+    """OC-GoldenGate must be real and distinct from Tahoe's OC
+    before assembly (2026-12-30 sixth failure: posts wrote Tahoe's
+    EFI/OC; hao-patcher 31b86234 guard, mirrored in the GUI gate)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = Path(self.tmp.name) / "work"
+        self.esp_mount = Path(self.tmp.name) / "esp"
+        self.efi = self.esp_mount / "EFI"
+        (self.efi / "OC").mkdir(parents=True)
+        (self.efi / "OC" / "config.plist").write_bytes(b"tahoe")
+        from ggpatcher import upstream
+        self.pins = upstream.load_pins()
+        kit = self.work / "work" / "kit"
+        kit.mkdir(parents=True)
+        add_carrier(kit)
+        (kit / "kit.json").write_text(json.dumps({
+            "capabilities": {"partition_target": True},
+            "hao_runtime_commit": self.pins["hao-runtime"]["commit"],
+            "hao_patcher_commit": self.pins["hao-patcher"]["commit"]}))
+        import hashlib
+        binary = self.work / "hao-assemble"
+        binary.write_bytes(b"pinned-binary")
+        binary.chmod(0o755)
+        (self.work / "hao-assemble.json").write_text(json.dumps({
+            "hao_patcher_commit": self.pins["hao-patcher"]["commit"],
+            "sha256": hashlib.sha256(b"pinned-binary").hexdigest()}))
+        (self.work / "backup").mkdir()
+        (self.work / "backup" / "esp-backup.tar").write_bytes(b"x")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _borrower(self, mount=None):
+        import contextlib
+        mount = str(self.esp_mount if mount is None else mount)
+
+        @contextlib.contextmanager
+        def borrow(device):
+            yield mount
+        return borrow
+
+    def _gate(self, mount=None):
+        return pipeline.assemble_gate(
+            opts(), self.work, esp_borrower=self._borrower(mount))
+
+    def _make_gg(self):
+        gg = self.efi / "OC-GoldenGate"
+        gg.mkdir()
+        (gg / "config.plist").write_bytes(b"golden")
+        return gg
+
+    def test_distinct_real_oc_goldengate_passes(self):
+        self._make_gg()
+        self.assertEqual(self._gate(), "")
+
+    def test_missing_oc_goldengate_refused(self):
+        self.assertIn("OC-GoldenGate", self._gate())
+        self.assertIn("ありません", self._gate())
+
+    def test_symlink_to_tahoe_oc_refused(self):
+        (self.efi / "OC-GoldenGate").symlink_to(
+            self.efi / "OC", target_is_directory=True)
+        self.assertIn("実ディレクトリではありません", self._gate())
+
+    def test_missing_config_refused(self):
+        (self.efi / "OC-GoldenGate").mkdir()
+        self.assertIn("config.plist", self._gate())
+
+    def test_config_symlink_refused(self):
+        gg = self.efi / "OC-GoldenGate"
+        gg.mkdir()
+        (gg / "config.plist").symlink_to(
+            self.efi / "OC" / "config.plist")
+        self.assertIn("config.plist", self._gate())
+
+    def test_unmountable_esp_refused(self):
+        self._make_gg()
+        self.assertIn("マウントできず", self._gate(mount=""))
+
+    def test_problems_helper_directly(self):
+        from ggpatcher import esp
+        self.assertTrue(esp.golden_gate_oc_problems(self.efi))
+        self._make_gg()
+        self.assertEqual(esp.golden_gate_oc_problems(self.efi), [])

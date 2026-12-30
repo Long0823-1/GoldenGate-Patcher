@@ -1,7 +1,7 @@
 {
  "hao-patcher": {
-  "commit": "7af1a72bf5b81c9ece67ac4f9755e61a6e5ad614",
-  "note": "Container-target mode (PR #1) + container flags + already-unmounted fix + failed-run work folder moves aside + ESP borrow (already-mounted ESP is used as-is, never unmounted; unmounted ESP is mounted and cleaned up automatically) + group-volumes resume + carrier build.json both hash forms accepted (producer carrier_o/hao_runtime.libhao_codeid_a and local outputs{carrier.o,libhao_codeid.a}, checked at kit staging) + recipes resume keeping completed recipes (IdeaPad 320 real assembly 2026-12-30). Kits staged at earlier commits remain accepted; the hao-assemble binary must be built from this commit (provenance-checked, never a stale binary in the work dir).",
+  "commit": "31b862347847a13fc732143bbde2103e9bdb178e",
+  "note": "Container-target mode (PR #1) + container flags + already-unmounted fix + failed-run work folder moves aside + ESP borrow (already-mounted ESP is used as-is, never unmounted; unmounted ESP is mounted and cleaned up automatically) + group-volumes resume + carrier build.json both hash forms accepted (producer carrier_o/hao_runtime.libhao_codeid_a and local outputs{carrier.o,libhao_codeid.a}, checked at kit staging) + recipes resume keeping completed recipes (IdeaPad 320 real assembly 2026-12-30) + container posts write EFI/OC-GoldenGate only, never Tahoe's EFI/OC (guard refuses unless OC-GoldenGate is a real directory with config.plist, distinct from EFI/OC; post destinations outside EFI/OC refuse before any ESP write) + audit treats the running system's enabled choices (SSDT-ALS0.aml among them) as inherited (IdeaPad 320 real assembly sixth failure, 2026-12-30). The GUI assemble gate mirrors the OC-GoldenGate check. Kits staged at earlier commits remain accepted; the hao-assemble binary must be built from this commit (provenance-checked, never a stale binary in the work dir).",
   "repo": "Long0823-1/hao-patcher",
   "status": "current",
   "url": "https://github.com/Long0823-1/hao-patcher.git",
@@ -10,7 +10,8 @@
    "c2ca5b08657425afd3c9d9d50e7cbae5fde03ff6",
    "86c1e775e4de272764bde9b651d4820182c6c6d5",
    "32829231c21be508c7d282b592448580446aaf00",
-   "7af1a72bf5b81c9ece67ac4f9755e61a6e5ad614"
+   "7af1a72bf5b81c9ece67ac4f9755e61a6e5ad614",
+   "31b862347847a13fc732143bbde2103e9bdb178e"
   ],
   "carrier_outputs_form_accepted": true
  },

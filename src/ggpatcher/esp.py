@@ -46,7 +46,10 @@ MIN_KERNEL = "27.0.0"   # Darwin 27 = Golden Gate; Tahoe is Darwin 25
 
 
 def _diskutil_info(device: str, runner) -> dict:
-    proc = runner(["diskutil", "info", "-plist", device])
+    try:
+        proc = runner(["diskutil", "info", "-plist", device])
+    except OSError:
+        return {}
     if proc.returncode != 0:
         return {}
     try:
@@ -76,8 +79,11 @@ def borrow_esp_mount(device: str, runner=None):
     mount_point = info.get("MountPoint", "") or ""
     owned = False
     if not mount_point:
-        proc = runner(["diskutil", "mount", device])
-        if proc.returncode == 0:
+        try:
+            proc = runner(["diskutil", "mount", device])
+        except OSError:
+            proc = None
+        if proc is not None and proc.returncode == 0:
             info = _diskutil_info(device, runner)
             mount_point = info.get("MountPoint", "") or ""
             owned = bool(mount_point)
@@ -85,7 +91,10 @@ def borrow_esp_mount(device: str, runner=None):
         yield mount_point
     finally:
         if owned:
-            runner(["diskutil", "unmount", device])
+            try:
+                runner(["diskutil", "unmount", device])
+            except OSError:
+                pass
 
 # Kexts Golden Gate needs injected by OpenCore. Bundle paths are relative
 # to EFI/OC/Kexts, as in the hao generic ESP.
@@ -247,6 +256,51 @@ def merge_config_file(config_path: Path, gpu_family: str = "generic-software",
 
 GG_OC_DIR = "OC-GoldenGate"
 CHAINLOAD_PATH = "EFI\\OC-GoldenGate\\OpenCore.efi"
+
+
+def golden_gate_oc_problems(efi_dir: Path) -> list[str]:
+    """Why EFI/OC-GoldenGate is not a safe assembly write target.
+
+    Mirrors hao-assemble's container-target guard (hao-patcher
+    31b86234): on the shared ESP every OpenCore post writes
+    EFI/OC-GoldenGate and nothing else, so before assembly that
+    directory must already exist as its own real directory with a
+    config.plist, distinct from Tahoe's EFI/OC. A missing directory,
+    a link/alias of EFI/OC, or a missing config would leave posts
+    nowhere safe to write (2026-12-30 sixth failure: posts wrote
+    Tahoe's EFI/OC). Read-only; an empty list means the gate passes.
+    """
+    import os
+    import stat as stat_mod
+    efi_dir = Path(efi_dir)
+    gg = efi_dir / GG_OC_DIR
+    try:
+        gg_stat = gg.lstat()
+    except OSError:
+        return [f"EFI/{GG_OC_DIR} がESPにありません。組立の書き込み先"
+                "が無いため停止します (分離構成のOC-GoldenGateを"
+                "先に用意してください。Tahoe側EFI/OCへは書きません)。"]
+    if stat_mod.S_ISLNK(gg_stat.st_mode) \
+            or not stat_mod.S_ISDIR(gg_stat.st_mode):
+        return [f"EFI/{GG_OC_DIR} が実ディレクトリではありません "
+                "(リンク/別名経由ではTahoe側EFI/OCを書き換える"
+                "恐れがあるため組立を停止します)。"]
+    try:
+        cfg_stat = (gg / "config.plist").lstat()
+    except OSError:
+        cfg_stat = None
+    if cfg_stat is None or not stat_mod.S_ISREG(cfg_stat.st_mode):
+        return [f"EFI/{GG_OC_DIR}/config.plist がありません "
+                "(通常ファイルでない場合を含む)。組立を停止します。"]
+    tahoe = efi_dir / "OC"
+    try:
+        tahoe_stat = tahoe.lstat()
+    except OSError:
+        tahoe_stat = None
+    if tahoe_stat is not None and os.path.samestat(gg_stat, tahoe_stat):
+        return [f"EFI/{GG_OC_DIR} がTahoe側EFI/OCと同一です。"
+                "Tahoeの設定を書き換えないため組立を停止します。"]
+    return []
 
 
 @dataclass

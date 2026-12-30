@@ -33,7 +33,11 @@ Safety gates are unchanged: the target container must be explicitly
 confirmed, Tahoe is never erased (no partitionDisk anywhere), the
 kit must declare capabilities.partition_target and its recorded
 upstream commits must match upstream-pins.json before assemble runs,
-and the ESP is backed up before assembly.
+the ESP is backed up before assembly, and EFI/OC-GoldenGate must
+already exist on the ESP as its own real directory (with
+config.plist), distinct from Tahoe's EFI/OC -- assembly posts write
+only there, never Tahoe's OpenCore (hao-patcher 31b86234 guard,
+mirrored here so the refusal happens before the privileged stage).
 """
 from __future__ import annotations
 
@@ -529,7 +533,8 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
                  runner=default_runner,
                  is_root: bool | None = None,
                  original_user: str = "",
-                 assemble_checker=assemble_preflight) -> int:
+                 assemble_checker=assemble_preflight,
+                 gate_checker=None) -> int:
     """Run (or dry-run) the pipeline. Returns a process exit code."""
     if is_root is None:
         is_root = hasattr(os, "geteuid") and os.geteuid() == 0
@@ -578,7 +583,7 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
             continue
         # Kit gates are re-checked immediately before assembly.
         if stage.name == "assemble":
-            gate = assemble_gate(opts, work)
+            gate = (gate_checker or assemble_gate)(opts, work)
             if gate:
                 emit(stage.name, "failed", gate)
                 state.set(stage.name, "failed", gate)
@@ -647,8 +652,9 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
     return 0
 
 
-def assemble_gate(opts: Options, work: Path) -> str:
+def assemble_gate(opts: Options, work: Path, esp_borrower=None) -> str:
     """Fail-closed checks immediately before the privileged assembly."""
+    from . import esp as esp_mod
     from . import upstream
     from .cli import kit_supports_partition_target
     kit = Path(opts.kit) if opts.kit else work / "work" / "kit"
@@ -665,6 +671,26 @@ def assemble_gate(opts: Options, work: Path) -> str:
         return "; ".join(problems)
     if not (work / "backup" / "esp-backup.tar").exists():
         return "ESPバックアップが無いため組立へ進みません。"
+    # The write target must be Golden Gate's own OpenCore, never
+    # Tahoe's: EFI/OC-GoldenGate must already exist as a real
+    # directory with config.plist, distinct from EFI/OC. Checked
+    # read-only through a borrowed ESP mount (an already-mounted
+    # ESP is left mounted); hao-assemble guards the same again
+    # before writing (hao-patcher 31b86234). This applies whatever
+    # config_mode says: container assembly posts write only
+    # OC-GoldenGate, so merge mode alone is not enough to assemble.
+    if not opts.esp_device:
+        return ("ESPデバイスが未指定のためEFI/OC-GoldenGateを"
+                "確認できません。組立を停止します。")
+    borrow = esp_borrower or esp_mod.borrow_esp_mount
+    with borrow(opts.esp_device) as mount:
+        if not mount:
+            return (f"ESP {opts.esp_device} をマウントできず"
+                    "EFI/OC-GoldenGateを確認できません。"
+                    "組立を停止します。")
+        problems = esp_mod.golden_gate_oc_problems(Path(mount) / "EFI")
+    if problems:
+        return "; ".join(problems)
     return ""
 
 
