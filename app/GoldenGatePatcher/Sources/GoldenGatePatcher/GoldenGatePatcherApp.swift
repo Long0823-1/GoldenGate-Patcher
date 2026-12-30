@@ -285,13 +285,7 @@ struct ContentView: View {
                     .font(.caption)
                 Picker("Wi-Fi kext", selection: $wifiChoice) {
                     ForEach(inv.wifiCandidates) { candidate in
-                        Text(candidate.label
-                             + (candidate.presentInTahoe
-                                ? "" : "（Tahoeに無し・要入手）")
-                             + " — " + candidate.note
-                             + (candidate.companion.isEmpty
-                                ? "" : " / " + candidate.companion))
-                            .tag(candidate.bundle)
+                        Text(wifiLabel(candidate)).tag(candidate.bundle)
                     }
                 }
                 ScrollView {
@@ -424,6 +418,18 @@ struct ContentView: View {
                  + "~/gg-build/backup/ へバックアップします。"
                  + "ESP空き不足・衝突があれば書き込み前に停止します。")
         }
+    }
+
+    private func wifiLabel(_ candidate: WifiCandidate) -> String {
+        var label = candidate.label
+        if !candidate.presentInTahoe && candidate.bundle != "none" {
+            label += "（Tahoeに無し・要入手）"
+        }
+        label += " — " + candidate.note
+        if !candidate.companion.isEmpty {
+            label += " / " + candidate.companion
+        }
+        return label
     }
 
     private func mib(_ bytes: Int) -> String {
