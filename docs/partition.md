@@ -145,8 +145,9 @@ GG 側 OC は Tahoe 側 OC 構成 (Kext/ACPI/Drivers/設定/SMBIOS) を
 基礎に、GG 必須差分だけ上書きする: HaoExec 追加、
 `Kernel.Emulate.DummyPowerManagement` 有効、AICPM ペア無効、
 GPU プロパティは Tahoe に無い場合のみ補完、ピッカー絞り込み、
-verbose。既存の Tahoe 構成取り込み (`import-tahoe`) と同じ
-優先順位・除外規則を使う (重複実装しない)。
+verbose。Tahoe 構成の流用はこの標準生成で完結し、別途の
+取り込み適用は行わない (`import-tahoe` は診断/手動用に残すのみで、
+同じ優先順位・除外規則を共有する)。
 
 ESP 空きが不足する場合は自動で確保する (GUI 標準動作):
 
@@ -185,5 +186,6 @@ sealed な System ボリュームはリネームせず、その場合は Data �
 同版が既にあればそのまま、別版は置換する。見つからなければ
 組立自体は失敗させずスキップを記録する。**起動方法**: Golden
 Gate 起動後、Launchpad または Finder の「アプリケーション」から
-GoldenGatePatcher を開く。GG 内から Tahoe 構成取り込み、Wi-Fi
-選択、ESP 調整、ピッカー/verbose 切替がそのままできる。
+GoldenGatePatcher を開く。GG 内からピッカー/verbose 切替、
+ESP 調整、GG 側 OC 再生成がそのままできる (Tahoe 構成流用は
+標準生成済みのため別途取り込みは不要)。

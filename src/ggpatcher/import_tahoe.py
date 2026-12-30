@@ -1,5 +1,11 @@
 """Import the working Tahoe OpenCore configuration into Golden Gate.
 
+Not part of the standard flow (user, 2026-12-30): Tahoe
+configuration reuse is included in standard GG generation
+(gg-config / install_separate_config), and no separate
+import-apply step is performed. This module remains as a
+diagnostic/manual tool sharing the same priority/exclusion rules.
+
 Final goal (user, 2026-12-30): once Golden Gate boots, reuse the
 configuration that already boots Tahoe on this machine -- its kexts
 and ACPI tables -- by copying selected entries into the Golden Gate

@@ -1459,7 +1459,7 @@ def make_golden_gate_config(tahoe_config: dict,
     verbose_boot (default on for the first install) puts -v in
     this config's boot-args so a first-boot stall or panic shows
     where it stopped; turn it off in the GUI after a confirmed
-    boot and re-apply (picker apply / import) to remove it.
+    boot and re-apply (picker apply) to remove it.
     """
     config, report = merge_config(tahoe_config, gpu_family, gpu_device_id,
                                   kexts=kexts, min_kernel="")

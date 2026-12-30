@@ -134,14 +134,10 @@ open dist/GoldenGatePatcher.app
    進捗バーと段階ログで状態を確認できる。失敗したら原因を直して
    再実行すれば、完了済み段階を飛ばして再開する。
 5. 「上流チェック」で hao-patcher / hao-runtime の更新有無を確認できる。
-6. Golden Gate 起動後は「Tahoe構成の取り込み」で、Tahoe で実働して
-   いる Kext / ACPI をチェックリストから選んで OC-GoldenGate へ
-   コピーできる。Wi-Fi kext は Tahoe 構成から推測した候補
-   (ForbiddenItlwm / AirportItlwm / itlwm / なし等) から選べる。
-   適用前に ESP 全体をバックアップし、ESP 空き不足時は自動掃除→
-   優先順位で絞り込む (削除・除外は計画に表示)。衝突
-   (GG必須kext、AICPM、MaxKernel<27) は書き込み前に停止する。
-   Tahoe 側 OC-Tahoe/ (未移行時は OC/) は変更しない。
+6. Tahoe 構成の流用は標準生成 (`gg-config` 段階) に含まれるため、
+   別途の取り込み適用は不要です。Golden Gate 起動後は同梱された
+   GoldenGatePatcher (Launchpad /「アプリケーション」) から
+   ピッカー/verbose 切替、ESP 調整、GG 側 OC 再生成ができます。
 
 ### コア CLI のみで実行
 
@@ -161,6 +157,7 @@ python3 -m ggpatcher refind install --efi-dir /Volumes/EFI/EFI \
     --execute --confirm                              # rEFInd入口を配置
 python3 -m ggpatcher refind restore --efi-dir /Volumes/EFI/EFI \
     --execute --confirm                              # シム除去+OC-TahoeをOCへ+元のBOOTx64.efiへ戻す
+# import-tahoe は診断/手動用。標準フローでは別途の取り込み適用は行わない
 python3 -m ggpatcher import-tahoe list --efi-dir /Volumes/EFI/EFI
 python3 -m ggpatcher import-tahoe plan --efi-dir /Volumes/EFI/EFI \
     --wifi ForbiddenItlwm.kext                       # サイズ/衝突確認

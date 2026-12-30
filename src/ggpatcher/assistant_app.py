@@ -4,8 +4,10 @@ Standard behaviour (user, 2026-12-30): GoldenGatePatcher.app is
 copied into the Golden Gate Data volume's /Applications during the
 first install, so after booting Golden Gate the user can open it
 from Launchpad / Finder > Applications and immediately do patch
-work from inside Golden Gate -- Tahoe configuration import, Wi-Fi
-kext choice, ESP space ensuring, picker/verbose adjustment --
+work from inside Golden Gate -- picker/verbose adjustment, ESP
+space ensuring, GG OpenCore regeneration (Tahoe configuration
+reuse is already part of standard generation; no separate
+import-apply step) --
 without going back to Tahoe.
 
 The source is the running app itself when the GUI drives the core
