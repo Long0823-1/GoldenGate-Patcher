@@ -302,8 +302,12 @@ class SeparateConfigTest(unittest.TestCase):
         self.assertTrue(added)
         entry = merged["Misc"]["Entries"][0]
         self.assertEqual(entry["Path"], dev)
-        self.assertIn(esp.BLESS_OVERRIDE_PATH,
-                      merged["Misc"]["BlessOverride"])
+        # No BlessOverride: it shows as a confusing extra "EFI"
+        # picker entry (IdeaPad 320, 2026-12-30).
+        self.assertNotIn(esp.BLESS_OVERRIDE_PATH,
+                         merged["Misc"]["BlessOverride"])
+        self.assertEqual(
+            merged["Misc"]["Boot"]["InstanceIdentifier"], "Tahoe")
         again, added_again = esp.add_chainload_entry(merged, dev)
         self.assertFalse(added_again)
         self.assertEqual(len(again["Misc"]["Entries"]), 1)
@@ -323,6 +327,9 @@ class SeparateConfigTest(unittest.TestCase):
             tahoe_config(), esp.chainload_device_path(2, "G", 512, 512))
         gg, _ = esp.make_golden_gate_config(with_entry, "intel-kbl")
         self.assertEqual(gg["Misc"]["Entries"], [])
+        # Distinct instance identity from Tahoe's OpenCore.
+        self.assertEqual(
+            gg["Misc"]["Boot"]["InstanceIdentifier"], "GoldenGate")
 
     def test_install_separate_config_tree(self):
         with tempfile.TemporaryDirectory() as d:

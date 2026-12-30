@@ -431,6 +431,11 @@ def make_golden_gate_config(tahoe_config: dict,
     # boot order or the default entry.
     config["Misc"].setdefault("Boot", {})["LauncherOption"] = "Disabled"
     config["Misc"].setdefault("Security", {})["AllowSetDefault"] = False
+    # Two OpenCore instances on one ESP must not share an instance
+    # identifier: with the key absent both default to the same
+    # identity and the chainloaded instance returns straight to the
+    # first picker (measured on IdeaPad 320, 2026-12-30).
+    config["Misc"]["Boot"]["InstanceIdentifier"] = "GoldenGate"
     return config, report
 
 
@@ -443,9 +448,12 @@ def add_chainload_entry(config: dict,
     it is optional (a UEFI boot entry for OC-GoldenGate/OpenCore.efi
     works instead). Misc>Entries take device paths, so device_path
     (see chainload_device_path) is required for the entry to actually
-    launch; without it only the BlessOverride fallback is added,
-    which OpenCore scans for on every filesystem. A legacy relative
-    entry is rewritten in place. Idempotent.
+    launch. A BlessOverride for OC-GoldenGate is deliberately not
+    added (and an existing one is removed): it surfaces in the
+    picker as a confusing extra "EFI" entry (measured on IdeaPad
+    320, 2026-12-30). Tahoe's instance identifier is set when absent
+    so it cannot collide with the Golden Gate instance. A legacy
+    relative entry is rewritten in place. Idempotent.
     """
     merged = copy.deepcopy(config)
     misc = merged.setdefault("Misc", {})
@@ -474,8 +482,13 @@ def add_chainload_entry(config: dict,
             })
             changed = True
     overrides = misc.setdefault("BlessOverride", [])
-    if BLESS_OVERRIDE_PATH not in overrides:
-        overrides.append(BLESS_OVERRIDE_PATH)
+    kept = [o for o in overrides if o != BLESS_OVERRIDE_PATH]
+    if kept != overrides:
+        misc["BlessOverride"] = kept
+        changed = True
+    boot = misc.setdefault("Boot", {})
+    if boot.get("InstanceIdentifier") in (None, "", "GoldenGate"):
+        boot["InstanceIdentifier"] = "Tahoe"
         changed = True
     return merged, changed
 
