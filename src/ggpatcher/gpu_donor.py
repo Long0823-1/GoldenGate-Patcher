@@ -634,6 +634,11 @@ def install_donor_set(staged: Path, gg_system_root: Path) -> list:
     if not str(version).startswith("27."):
         raise ValueError(
             f"GG Systemではない (ProductVersion={version}): {gg}")
+    if is_sealed_system_root(gg):
+        raise ValueError(
+            "sealed Systemへの直接組み込みは禁止 "
+            "(snapshot/seal不整合で早期panic、2026-12-30実測)。"
+            "gpu-donor overlayで組立パイプライン経由にすること")
     lines = []
     for rel in manifest.get("cache_extracted", []):
         src = staged / rel
@@ -654,6 +659,73 @@ def install_donor_set(staged: Path, gg_system_root: Path) -> list:
     if not lines:
         raise ValueError("組み込むcache抽出バイナリが無い")
     return lines
+
+
+def is_sealed_system_root(gg: Path) -> bool:
+    """True for a mounted sealed APFS System volume.
+
+    Writing donor binaries into the live sealed System and then
+    bless --create-snapshot broke seal/Preboot consistency and
+    panicked before launchd (IdeaPad, 2026-12-30). Donor files
+    must enter through the assembly pipeline (oclp-hook overlay)
+    before the snapshot is created. A plain directory tree (the
+    assembly overlay root, tests) is not sealed.
+    """
+    gg = Path(gg)
+    if (gg / ".ggpatcher-overlay-root").exists():
+        return False
+    parts = gg.resolve().parts if gg.exists() else gg.parts
+    if len(parts) >= 2 and parts[1] == "Volumes":
+        return True
+    return (gg / ".fseventsd").exists() or \
+        (gg / "System" / ".dat.nosync").exists()
+
+
+def write_donor_overlay(staged: Path, overlay_root: Path) -> list:
+    """Write the staged donor set as an assembly overlay patch.
+
+    Produces <overlay_root>/golden-gate-gpu-donor-<family>/
+    with patch.json (oclp-hook stage: files land on the System
+    before the snapshot is created) plus the donor binaries.
+    This is the only supported incorporation route; direct
+    writes to a sealed System are refused above.
+    """
+    staged = Path(staged)
+    problems = verify_staged(staged)
+    if problems:
+        raise ValueError("staging検証失敗: " + "; ".join(problems))
+    manifest = json.loads((staged / "gpu-donor.json").read_text())
+    family = manifest.get("family", "unknown")
+    dest = Path(overlay_root) / f"golden-gate-gpu-donor-{family}"
+    files = []
+    for rel in manifest.get("cache_extracted", []):
+        src = staged / rel
+        if not src.is_file():
+            raise ValueError(f"staging欠落: {rel}")
+        dst = dest / "files" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        dst.chmod(0o755)
+        files.append({"path": rel, "file": f"files/{rel}",
+                      "install": {"mode": "0755",
+                                  "owner": "root:wheel"}})
+    if not files:
+        raise ValueError("組み込むcache抽出バイナリが無い")
+    patch = {
+        "stage": "oclp-hook", "pack": "base", "status": "experiment",
+        "requires": {"os": "any", "donor": "any", "cpu": "any",
+                     "gpu": [family], "firmware": "any"},
+        "files": files,
+        "note": "Tahoe donor GPU MTL/GL binaries; incorporated "
+                "pre-snapshot via assembly, never bless by hand",
+    }
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "patch.json").write_text(
+        json.dumps(patch, indent=1, ensure_ascii=False))
+    (Path(overlay_root) / ".ggpatcher-overlay-root").write_text(
+        "assembly overlay root")
+    return [f"GPU driver overlay: {dest} ({len(files)} files, "
+            "組立パイプライン経由でsnapshot前に組み込む)"]
 
 
 def parse_snapshots(text: str) -> list:

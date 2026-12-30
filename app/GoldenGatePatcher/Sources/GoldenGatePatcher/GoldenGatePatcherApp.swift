@@ -369,11 +369,9 @@ struct ContentView: View {
                     runCore(["gpu-donor", "plan",
                              "--gpu-donor", gpuDonor])
                 }
-                Button("GPU driverを取得してGGへ組み込み") {
-                    runCore(["gpu-donor", "install",
-                             "--gpu-donor", gpuDonor,
-                             "--gg-root", ggSystemDir,
-                             "--elevate"])
+                Button("GPU driverを取得して組立overlayへ") {
+                    runCore(["gpu-donor", "overlay",
+                             "--gpu-donor", gpuDonor])
                 }
                 TextField("GG System", text: $ggSystemDir)
             }

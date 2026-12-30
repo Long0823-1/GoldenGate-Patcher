@@ -953,6 +953,25 @@ def cmd_gpu_donor(args) -> int:
         return 0 if not plan.problems else 3
     dest = Path(args.donor_dir or
                 "~/gg-build/gpu-donor/staged").expanduser()
+    if args.gpu_donor_command == "overlay":
+        overlay_root = Path(
+            getattr(args, "overlay_root", "") or
+            "~/gg-build/store/patches").expanduser()
+        try:
+            if not (dest / "gpu-donor.json").is_file():
+                gpu_donor.stage_complete_donor_set(
+                    plan, Path(args.tahoe_root or "/"), dest,
+                    getattr(args, "ipsw_tool", "") or "")
+            lines = gpu_donor.write_donor_overlay(
+                dest, overlay_root)
+        except (OSError, ValueError) as exc:
+            print(f"REFUSED: {exc}", file=sys.stderr)
+            return 3
+        for line in lines:
+            print(line)
+        print("OK: 次回組立 (recreate/pipeline) でsnapshot前に"
+              "組み込まれる。手作業blessはしない")
+        return 0
     if args.gpu_donor_command == "install":
         import os
         if getattr(args, "elevate", False) and not (
@@ -2092,7 +2111,7 @@ def main(argv=None) -> int:
              "generation (plan|stage, SHA256 manifest)")
     gd_sub = gd_top.add_subparsers(dest="gpu_donor_command",
                                    required=True)
-    for name in ("plan", "stage", "install",
+    for name in ("plan", "stage", "install", "overlay",
                  "snapshots", "rollback"):
         gdp = gd_sub.add_parser(name)
         gdp.add_argument("--gpu-donor",
@@ -2104,7 +2123,10 @@ def main(argv=None) -> int:
         gdp.add_argument("--donor-dir", default="",
                          help="staging destination / verify dir")
         gdp.add_argument("--gg-root", default="",
-                         help="GG System mount (install)")
+                         help="GG System mount (install); "
+                              "sealed Systemへの直接書き込みは拒否")
+        gdp.add_argument("--overlay-root", default="",
+                         help="assembly overlay root (overlay)")
         gdp.add_argument("--ipsw-tool", default="",
                          help="ipsw tool path for dyld extract")
         gdp.add_argument("--elevate", action="store_true",

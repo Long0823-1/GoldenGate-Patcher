@@ -1,4 +1,5 @@
 """Tahoe-donor GPU driver selection by CPU + GPU generation."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -312,6 +313,44 @@ class ExtractInstallTest(unittest.TestCase):
                 plan, tahoe, staged, str(tool))
             with self.assertRaises(ValueError):
                 gd.install_donor_set(staged, root / "nope")
+
+
+class SealedGuardOverlayTest(unittest.TestCase):
+    def _staged(self, root):
+        tahoe = root / "tahoe"
+        tool = ExtractInstallTest()._fake_tahoe(tahoe)
+        plan = gd.select_donor_set(IDEAPAD_CPU, 0x8086, 0x5916,
+                                   tahoe)
+        staged = root / "staged"
+        gd.stage_complete_donor_set(plan, tahoe, staged, str(tool))
+        return staged
+
+    def test_install_refuses_sealed_system(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            staged = self._staged(root)
+            gg = root / "gg"
+            version = gg / ("System/Library/CoreServices/"
+                            "SystemVersion.plist")
+            version.parent.mkdir(parents=True)
+            import plistlib
+            version.write_bytes(plistlib.dumps(
+                {"ProductVersion": "27.2.1"}))
+            (gg / ".fseventsd").mkdir()
+            with self.assertRaises(ValueError):
+                gd.install_donor_set(staged, gg)
+
+    def test_overlay_writes_patch(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            staged = self._staged(root)
+            lines = gd.write_donor_overlay(staged, root / "patches")
+            self.assertEqual(len(lines), 1)
+            patch = json.loads((root / "patches" /
+                "golden-gate-gpu-donor-intel-kbl" /
+                "patch.json").read_text())
+            self.assertEqual(patch["stage"], "oclp-hook")
+            self.assertEqual(len(patch["files"]), 2)
 
 
 class SnapshotRollbackTest(unittest.TestCase):
