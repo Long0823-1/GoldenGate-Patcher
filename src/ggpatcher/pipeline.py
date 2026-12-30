@@ -101,6 +101,17 @@ class Stage:
     commands: list[list[str]] = field(default_factory=list)
 
 
+def _clone_or_fetch(url: str, dest: str) -> list:
+    """Idempotent clone: reuse an existing checkout (reinstall
+    on a machine that already built the kit) and fetch instead
+    of failing on the non-empty destination (2026-12-30)."""
+    script = (
+        f'if [ -d {dest}/.git ]; then '
+        f'git -C {dest} fetch --filter=blob:none origin; '
+        f'else git clone --filter=blob:none {url} {dest}; fi')
+    return ["/bin/sh", "-c", script]
+
+
 def stage_plan(opts: Options, work: Path) -> list[Stage]:
     """The stage list with concrete commands for this work layout.
 
@@ -117,7 +128,15 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
         pins = {}
     hao_pin = pins.get("hao-patcher", {}).get("commit", "")
     runtime_pin = pins.get("hao-runtime", {}).get("commit", "")
-    kit = opts.kit or f"{w}/work/kit"
+    kit = opts.kit or f"{w}/work/kit-out"
+    # Real layout (verified manual run): volgroup under
+    # store/artifacts/volgroup-*/volgroup, local work folder
+    # work/assemble-local. The earlier work/volgroup + work/local
+    # guesses never existed on the machine (2026-12-30 reinstall).
+    volgroups = sorted(work.glob(
+        "store/artifacts/volgroup-*/volgroup"))
+    volgroup = str(volgroups[-1]) if volgroups else \
+        f"{w}/work/volgroup"
     container = opts.container or "<container>"
     esp = opts.esp_device or "<esp>"
     return [
@@ -127,19 +146,19 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
                         + (["--esp-device", opts.esp_device]
                            if opts.esp_device else [])]),
         Stage("fetch-inputs", "入力取得 (SHA256検証)",
-              marker="inputs/.fetch-complete",
+              marker="inputs",
               commands=[
-                  ["git", "clone", "--filter=blob:none",
-                   UPSTREAMS["hao-patcher"], hao],
+                  _clone_or_fetch(UPSTREAMS["hao-patcher"], hao),
                   # Pinned checkouts: never build against moving HEAD.
                   ["git", "-C", hao, "checkout", "--detach", hao_pin],
-                  ["git", "clone", "--filter=blob:none",
-                   UPSTREAMS["hao-runtime"], f"{w}/hao-runtime"],
+                  _clone_or_fetch(UPSTREAMS["hao-runtime"],
+                                  f"{w}/hao-runtime"),
                   ["git", "-C", f"{w}/hao-runtime", "checkout",
                    "--detach", runtime_pin],
-                  ["git", "clone", "--filter=blob:none",
-                   UPSTREAMS["Linux-Subsystem-for-macOS-ARM-Support"],
-                   arm],
+                  _clone_or_fetch(
+                      UPSTREAMS[
+                          "Linux-Subsystem-for-macOS-ARM-Support"],
+                      arm),
                   [sys.executable, f"{arm}/scripts/fetch-inputs.py",
                    "--dest", f"{w}/inputs"],
               ]),
@@ -153,12 +172,12 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
               marker="work/hao-payload/build.json",
               commands=[["/bin/zsh", f"{w}/work/payload.sh"]]),
         Stage("kc-link", "Boot KCリンク", privileged=True,
-              marker="store/artifacts/boot-kc/BootKernelExtensions.kc",
+              marker="store/artifacts/boot-kc-26B131-bootstrap",
               commands=[["/bin/bash", f"{w}/sudo-kc.sh"]]),
         Stage("stage-kit", "kit staging",
               # Sidecar declarations beside the kit; kit.json itself is
               # immutable after staging (kit-files.jsonl verification).
-              marker="work/kit.ggpatcher.json",
+              marker="work/kit-out.ggpatcher.json",
               commands=[[sys.executable, "-m", "ggpatcher",
                          "pipeline", "stage-kit",
                          "--work", w, "--kit", kit]]),
@@ -209,10 +228,10 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
         Stage("assemble", "対象コンテナへ組立", privileged=True,
               marker="work/assemble-complete",
               commands=[[f"{w}/hao-assemble",
-                         "-volgroup", f"{w}/work/volgroup",
+                         "-volgroup", volgroup,
                          "-container", container,
                          "-confirm-container", container,
-                         "-esp", esp, kit, f"{w}/work/local"]]),
+                         "-esp", esp, kit, f"{w}/work/assemble-local"]]),
         # After assembly, before first Golden Gate boot: hide each
         # system from the other OpenCore's picker
         # (.contentVisibility, spacebar included), re-apply the
@@ -281,12 +300,27 @@ class State:
                                         ensure_ascii=False))
 
 
+def _volgroup_path(work: Path) -> str:
+    volgroups = sorted(work.glob(
+        "store/artifacts/volgroup-*/volgroup"))
+    return str(volgroups[-1]) if volgroups else \
+        f"{work}/work/volgroup"
+
+
 def stage_done(stage: Stage, work: Path, state: State) -> bool:
-    if state.get(stage.name).get("status") != "done":
+    status = state.get(stage.name).get("status")
+    if status == "done":
+        if stage.marker and not (work / stage.marker).exists():
+            return False  # artifact vanished; redo the stage
+        return True
+    # Artifact proof: a kit built before this state file existed
+    # (manual/GUI runs) must not be rebuilt on reinstall
+    # (2026-12-30). Explicit pending/failed/running from a
+    # recreate reset always re-runs.
+    if status in ("pending", "failed", "running"):
         return False
-    if stage.marker and not (work / stage.marker).exists():
-        return False  # artifact vanished; redo the stage
-    return True
+    return bool(stage.marker
+                and (work / stage.marker).exists())
 
 
 def emit(stage: str, status: str, detail: str = "") -> None:
@@ -712,12 +746,13 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
                     stage.name, stage.title, privileged=True,
                     marker=stage.marker,
                     commands=[[f"{work}/hao-assemble",
-                               "-volgroup", f"{work}/work/volgroup",
+                               "-volgroup",
+                               _volgroup_path(work),
                                "-container", container,
                                "-confirm-container", container,
                                "-esp", opts.esp_device,
-                               opts.kit or f"{work}/work/kit",
-                               f"{work}/work/local"]])
+                               opts.kit or f"{work}/work/kit-out",
+                               f"{work}/work/assemble-local"]])
         emit(stage.name, "running", stage.title)
         state.set(stage.name, "running")
         rc = 0

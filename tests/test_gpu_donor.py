@@ -214,3 +214,29 @@ class AssessEspExistingGgTest(unittest.TestCase):
             assessment = esp.assess_esp(efi, 8 * 1024 * 1024)
             self.assertTrue(assessment.separate_fits,
                             assessment.render())
+
+
+class CloneOrFetchTest(unittest.TestCase):
+    def test_existing_checkout_is_fetched_not_cloned(self):
+        from ggpatcher import pipeline
+        cmd = pipeline._clone_or_fetch("https://example.invalid/r",
+                                       "/tmp/r")
+        self.assertIn("fetch", cmd[-1])
+        self.assertIn("clone", cmd[-1])
+        self.assertIn("/tmp/r/.git", cmd[-1])
+
+
+class StageDoneArtifactTest(unittest.TestCase):
+    def test_marker_proves_done_but_pending_reruns(self):
+        from ggpatcher import pipeline
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            (work / "inputs").mkdir()
+            stage = pipeline.Stage("fetch-inputs", "x",
+                                   marker="inputs")
+            state = pipeline.State(work)
+            self.assertTrue(pipeline.stage_done(stage, work,
+                                                state))
+            state.set("fetch-inputs", "pending")
+            self.assertFalse(pipeline.stage_done(stage, work,
+                                                 state))

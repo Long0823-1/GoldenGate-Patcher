@@ -34,7 +34,8 @@ from .plan import MIN_SIZE_GIB
 # Stages whose completion no longer holds after the container is
 # recreated; reset so the pipeline re-runs them (kit, inputs and
 # hao-assemble provenance are reused as-is).
-RESET_STAGES = ("gg-config", "assemble", "picker", "assistant-app")
+RESET_STAGES = ("gg-config", "assemble", "picker",
+                "boot-profile", "assistant-app")
 
 
 @dataclass
