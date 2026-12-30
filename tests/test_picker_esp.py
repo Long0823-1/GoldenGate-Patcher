@@ -126,8 +126,7 @@ class PickerConfigTest(unittest.TestCase):
             nvram_boot_args="amfi_get_out_of_my_way=1")
         args2 = gg2["NVRAM"]["Add"][esp.BOOT_ARGS_GUID]["boot-args"]
         self.assertEqual(set(args2.split()),
-                         {"amfi_get_out_of_my_way=1", "-v",
-                          "debug=0x100", "keepsyms=1"})
+                         {"amfi_get_out_of_my_way=1", "-v", "keepsyms=1"})
         # Unknown NVRAM: -v added without Delete (never wipe flags).
         gg3, _ = esp.make_golden_gate_config(
             config, "intel-kbl", verbose_boot=True)
@@ -145,7 +144,7 @@ class PickerConfigTest(unittest.TestCase):
         self.assertEqual(debug["Target"], 67)
         self.assertFalse(gg["Kernel"]["Quirks"]["PanicNoKextDump"])
         args = gg["NVRAM"]["Add"][esp.BOOT_ARGS_GUID]["boot-args"]
-        self.assertIn("debug=0x100", args.split())
+        self.assertNotIn("debug=0x100", args.split())
         self.assertIn("keepsyms=1", args.split())
 
     def test_options_defaults(self):

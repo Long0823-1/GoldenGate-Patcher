@@ -314,13 +314,19 @@ def set_verbose_boot(config: dict, enabled: bool,
     if enabled and not had:
         tokens.append("-v")
     # Panic capture while verbose (measured 2026-12-30: a GG
-    # kernel panic before launchd left no log anywhere, so the
-    # next boot must keep symbols and not auto-reboot past the
-    # panic text). Removed together with -v after a confirmed
-    # boot.
-    for token in ("debug=0x100", "keepsyms=1"):
-        if enabled and token not in tokens:
-            tokens.append(token)
+    # kernel panic before launchd left no log anywhere).
+    # keepsyms=1 keeps symbols in the panic text. debug=0x100
+    # is deliberately NOT used: it stops on the panic screen
+    # and suppresses the NVRAM panic-info save that ApplePanic
+    # / DumpPanic recover on the next boot, so the file log
+    # never materialises (measured: panic capture applied,
+    # still no log in ESP/Data/NVRAM). Strip it if a previous
+    # version added it. Removed together with -v after a
+    # confirmed boot.
+    if enabled:
+        tokens = [t for t in tokens if t != "debug=0x100"]
+        if "keepsyms=1" not in tokens:
+            tokens.append("keepsyms=1")
     if not enabled:
         tokens = [t for t in tokens
                   if t not in ("-v", "debug=0x100", "keepsyms=1")]
@@ -434,6 +440,7 @@ def apply_picker_config(config: dict, instance_id: str, *,
             debug = misc.setdefault("Debug", {})
             for key, value in (("AppleDebug", True),
                                ("ApplePanic", True),
+                               ("DisplayLevel", 2147483714),
                                ("Target", 67)):
                 if debug.get(key) != value:
                     debug[key] = value
