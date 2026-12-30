@@ -111,6 +111,7 @@ struct ContentView: View {
     // donor set incl. Metal driver binary is complete; until
     // then -igfxvesa software rendering reaches the GUI.
     @State private var gpuDonor = "auto"
+    @State private var ggSystemDir = "/Volumes/macOS 1"
     @State private var ericBt = true
     @State private var ggDataDir = "/Volumes/Golden Gate - Data"
     // Recreate size defaults to the verified 86GB container.
@@ -354,6 +355,20 @@ struct ContentView: View {
                     Text("自動 (CPU/GPU世代で選択)").tag("auto")
                     Text("なし (ソフトウェア描画)").tag("none")
                 }
+            }
+            .disabled(running)
+            HStack {
+                Button("GPU driver取得・組み込み計画") {
+                    runCore(["gpu-donor", "plan",
+                             "--gpu-donor", gpuDonor])
+                }
+                Button("GPU driverを取得してGGへ組み込み") {
+                    runCore(["gpu-donor", "install",
+                             "--gpu-donor", gpuDonor,
+                             "--gg-root", ggSystemDir,
+                             "--elevate"])
+                }
+                TextField("GG System", text: $ggSystemDir)
             }
             .disabled(running)
             HStack {

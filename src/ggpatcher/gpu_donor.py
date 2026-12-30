@@ -402,3 +402,242 @@ def detect_gpu_pci() -> tuple:
                 bytes.fromhex(dev.group(1)), "little")
             return (vendor, device)
     return (0, 0)
+
+
+# Userspace binaries Tahoe keeps only in its dyld shared cache.
+# Extracted with the ipsw tool (dyld extract) from the Tahoe
+# donor cache; kernel kext binaries already travel with the
+# hao donor set, so only these are missing on GG.
+CACHE_BINARIES = {
+    "intel-kbl": (
+        "System/Library/Extensions/"
+        "AppleIntelKBLGraphicsMTLDriver.bundle/Contents/MacOS/"
+        "AppleIntelKBLGraphicsMTLDriver",
+        "System/Library/Extensions/"
+        "AppleIntelKBLGraphicsGLDriver.bundle/Contents/MacOS/"
+        "AppleIntelKBLGraphicsGLDriver",
+    ),
+    "intel-cfl": (
+        "System/Library/Extensions/"
+        "AppleIntelCFLGraphicsMTLDriver.bundle/Contents/MacOS/"
+        "AppleIntelCFLGraphicsMTLDriver",
+        "System/Library/Extensions/"
+        "AppleIntelCFLGraphicsGLDriver.bundle/Contents/MacOS/"
+        "AppleIntelCFLGraphicsGLDriver",
+    ),
+    "intel-icl": (
+        "System/Library/Extensions/"
+        "AppleIntelICLGraphicsMTLDriver.bundle/Contents/MacOS/"
+        "AppleIntelICLGraphicsMTLDriver",
+        "System/Library/Extensions/"
+        "AppleIntelICLGraphicsGLDriver.bundle/Contents/MacOS/"
+        "AppleIntelICLGraphicsGLDriver",
+    ),
+    "intel-skl": (
+        "System/Library/Extensions/"
+        "AppleIntelSKLGraphicsMTLDriver.bundle/Contents/MacOS/"
+        "AppleIntelSKLGraphicsMTLDriver",
+        "System/Library/Extensions/"
+        "AppleIntelSKLGraphicsGLDriver.bundle/Contents/MacOS/"
+        "AppleIntelSKLGraphicsGLDriver",
+    ),
+}
+
+
+def find_dyld_cache(tahoe_root: Path) -> Path | None:
+    """Tahoe dyld shared cache (OS cryptex or classic path)."""
+    root = Path(tahoe_root)
+    for rel in (
+            "System/Cryptexes/OS/System/Library/dyld",
+            "System/Library/dyld"):
+        folder = root / rel
+        if folder.is_dir():
+            caches = sorted(
+                p for p in folder.glob("dyld_shared_cache_*")
+                if p.is_file() and "." not in p.name
+                .replace("dyld_shared_cache_", ""))
+            if caches:
+                return caches[0]
+    return None
+
+
+def find_ipsw_tool(explicit: str = "") -> Path | None:
+    """ipsw tool: explicit, PATH, or gg-build store inputs."""
+    import shutil as _shutil
+    import tarfile
+    if explicit and Path(explicit).is_file():
+        return Path(explicit)
+    found = _shutil.which("ipsw")
+    if found:
+        return Path(found)
+    home = Path.home()
+    for cand in sorted(
+            (home / "gg-build/gpu-donor/tools/ipsw"),
+            ):
+        if cand.is_file():
+            return cand
+    store = home / "gg-build/store/inputs"
+    if store.is_dir():
+        for tarball in sorted(store.glob("ipsw-tool-*/"
+                                         "ipsw_*_macOS_*.tar.gz")):
+            dest = home / "gg-build/gpu-donor/tools"
+            dest.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(tarball) as tar:
+                members = [m for m in tar.getmembers()
+                           if Path(m.name).name == "ipsw"
+                           and m.isfile()]
+                if members:
+                    tar.extract(members[0], dest)
+                    tool = dest / "ipsw"
+                    tool.chmod(0o755)
+                    return tool
+    return None
+
+
+def extract_cache_binaries(plan: DonorPlan, tahoe_root: Path,
+                           dest: Path,
+                           ipsw_tool: str = "") -> list:
+    """Extract MTL/GL binaries from the Tahoe dyld cache.
+
+    Returns staged relative paths. Refuses when the cache or
+    the ipsw tool is missing; never guesses.
+    """
+    import subprocess
+    if not plan.family or plan.family not in CACHE_BINARIES:
+        raise ValueError(
+            f"{plan.family} のcache抽出対象が未定義")
+    cache = find_dyld_cache(Path(tahoe_root))
+    if cache is None:
+        raise ValueError("Tahoe dyld shared cacheが見つからない")
+    tool = find_ipsw_tool(ipsw_tool)
+    if tool is None:
+        raise ValueError(
+            "ipsw toolが見つからない (PATHかgg-build store)")
+    dest = Path(dest)
+    out = []
+    for rel in CACHE_BINARIES[plan.family]:
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest / ".extract-tmp"
+        tmp.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            [str(tool), "dyld", "extract", str(cache),
+             "/" + rel, "-o", str(tmp), "--force"],
+            capture_output=True, text=True, timeout=600)
+        extracted = tmp / Path(rel).name
+        if proc.returncode != 0 or not extracted.is_file():
+            raise ValueError(
+                f"dyld cache抽出失敗: {rel}: "
+                f"{proc.stdout[-300:]} {proc.stderr[-300:]}")
+        shutil.copy2(extracted, target)
+        target.chmod(0o755)
+        out.append(rel)
+    shutil.rmtree(dest / ".extract-tmp", ignore_errors=True)
+    return out
+
+
+def stage_complete_donor_set(plan: DonorPlan, tahoe_root: Path,
+                             dest: Path,
+                             ipsw_tool: str = "") -> dict:
+    """Stage the full donor set incl. dyld-cache binaries.
+
+    Copies the on-disk bundles, extracts the MTL/GL main
+    binaries Tahoe keeps in its dyld cache, injects them into
+    the staged bundles, and records a SHA256 manifest. This is
+    the complete set boot-profile needs for acceleration.
+    """
+    if plan.problems or plan.missing:
+        raise ValueError(
+            "ドナーセットを選択できない: "
+            + "; ".join(plan.problems + plan.missing))
+    tahoe_root = Path(tahoe_root)
+    dest = Path(dest)
+    for rel in plan.files:
+        src = tahoe_root / rel
+        dst = dest / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            shutil.copytree(src, dst, symlinks=True,
+                            dirs_exist_ok=True)
+        else:
+            shutil.copy2(src, dst)
+    extracted = extract_cache_binaries(
+        plan, tahoe_root, dest, ipsw_tool)
+    entries = []
+    for rel in plan.files:
+        dst = dest / rel
+        paths = sorted(dst.rglob("*")) if dst.is_dir() else [dst]
+        for path in paths:
+            if path.is_file() and not path.is_symlink():
+                entries.append({
+                    "path": str(path.relative_to(dest)),
+                    "sha256": hashlib.sha256(
+                        path.read_bytes()).hexdigest(),
+                    "size": path.stat().st_size,
+                })
+    manifest = {
+        "format": 2,
+        "family": plan.family,
+        "cpu_generation": plan.cpu.generation,
+        "cpu_name": plan.cpu.name,
+        "gpu": f"{plan.gpu.vendor_id:04x}:"
+               f"{plan.gpu.device_id:04x}",
+        "gpu_name": plan.gpu.name,
+        "cache_extracted": extracted,
+        "files": entries,
+    }
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "gpu-donor.json").write_text(
+        json.dumps(manifest, indent=1, ensure_ascii=False) + "\n")
+    problems = verify_staged(dest)
+    if problems:
+        raise ValueError("staging検証失敗: " + "; ".join(problems))
+    return manifest
+
+
+def install_donor_set(staged: Path, gg_system_root: Path) -> list:
+    """Install staged MTL/GL binaries into the GG System.
+
+    Only the dyld-cache binaries are written (kernel kexts and
+    bundle resources already travel with the hao donor set).
+    Ad-hoc signs when codesign is available. Returns lines.
+    Refuses a staged set that fails manifest verification or a
+    GG root that is not a Golden Gate System (27.x).
+    """
+    import subprocess
+    staged = Path(staged)
+    gg = Path(gg_system_root)
+    problems = verify_staged(staged)
+    if problems:
+        raise ValueError("staging検証失敗: " + "; ".join(problems))
+    manifest = json.loads((staged / "gpu-donor.json").read_text())
+    version_plist = gg / ("System/Library/CoreServices/"
+                          "SystemVersion.plist")
+    if not version_plist.is_file():
+        raise ValueError(f"GG Systemではない: {gg}")
+    import plistlib
+    version = plistlib.loads(
+        version_plist.read_bytes()).get("ProductVersion", "")
+    if not str(version).startswith("27."):
+        raise ValueError(
+            f"GG Systemではない (ProductVersion={version}): {gg}")
+    lines = []
+    for rel in manifest.get("cache_extracted", []):
+        src = staged / rel
+        dst = gg / rel
+        if not src.is_file():
+            raise ValueError(f"staging欠落: {rel}")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        dst.chmod(0o755)
+        try:
+            subprocess.run(
+                ["codesign", "-f", "-s", "-", str(dst)],
+                capture_output=True, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        lines.append(f"GPU driver組み込み: {rel} "
+                     f"({src.stat().st_size / 1048576:.1f}MiB)")
+    if not lines:
+        raise ValueError("組み込むcache抽出バイナリが無い")
+    return lines

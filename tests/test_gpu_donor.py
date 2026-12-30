@@ -240,3 +240,69 @@ class StageDoneArtifactTest(unittest.TestCase):
             state.set("fetch-inputs", "pending")
             self.assertFalse(pipeline.stage_done(stage, work,
                                                  state))
+
+
+class ExtractInstallTest(unittest.TestCase):
+    def _fake_tahoe(self, root):
+        for rel in gd.DONOR_SETS["intel-kbl"]:
+            bundle = root / rel
+            (bundle / "Contents/MacOS").mkdir(parents=True)
+            (bundle / "Contents/Info.plist").write_text("x")
+            (bundle / "Contents/MacOS/libigdmd.dylib") \
+                .write_text("x")
+        cache = root / ("System/Cryptexes/OS/System/Library/"
+                        "dyld/dyld_shared_cache_x86_64h")
+        cache.parent.mkdir(parents=True)
+        cache.write_bytes(b"cache")
+        tool = root / "ipsw"
+        tool.write_text(
+            "#!/bin/sh\n"
+            "out=''; prev=''\n"
+            "for a in \"$@\"; do "
+            "if [ \"$prev\" = '-o' ]; then out=\"$a\"; fi; "
+            "prev=\"$a\"; done\n"
+            "for a in \"$@\"; do case \"$a\" in "
+            "*/AppleIntelKBLGraphics*) "
+            "mkdir -p \"$out\"; "
+            "printf 'BIN' > \"$out/$(basename \"$a\")\";; "
+            "esac; done\n")
+        tool.chmod(0o755)
+        return tool
+
+    def test_stage_complete_and_install(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tahoe = root / "tahoe"
+            tool = self._fake_tahoe(tahoe)
+            plan = gd.select_donor_set(
+                IDEAPAD_CPU, 0x8086, 0x5916, tahoe)
+            self.assertFalse(plan.complete)
+            staged = root / "staged"
+            manifest = gd.stage_complete_donor_set(
+                plan, tahoe, staged, str(tool))
+            self.assertEqual(len(manifest["cache_extracted"]), 2)
+            self.assertEqual(gd.verify_staged(staged), [])
+            gg = root / "gg"
+            version = gg / ("System/Library/CoreServices/"
+                            "SystemVersion.plist")
+            version.parent.mkdir(parents=True)
+            import plistlib
+            version.write_bytes(plistlib.dumps(
+                {"ProductVersion": "27.2.1"}))
+            lines = gd.install_donor_set(staged, gg)
+            self.assertEqual(len(lines), 2)
+            mtl = gg / gd.CACHE_BINARIES["intel-kbl"][0]
+            self.assertEqual(mtl.read_text(), "BIN")
+
+    def test_install_refuses_non_gg(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tahoe = root / "tahoe"
+            tool = self._fake_tahoe(tahoe)
+            plan = gd.select_donor_set(
+                IDEAPAD_CPU, 0x8086, 0x5916, tahoe)
+            staged = root / "staged"
+            gd.stage_complete_donor_set(
+                plan, tahoe, staged, str(tool))
+            with self.assertRaises(ValueError):
+                gd.install_donor_set(staged, root / "nope")

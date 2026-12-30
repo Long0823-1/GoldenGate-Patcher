@@ -865,7 +865,8 @@ def _gpu_donor_resolve(args):
         brand, vendor, device, tahoe_root)
     for line in plan.lines():
         print(f"TahoeドナーGPU driver: {line}")
-    staged = getattr(args, "donor_dir", "") or ""
+    staged = getattr(args, "donor_dir", "") or \
+        str(Path("~/gg-build/gpu-donor/staged").expanduser())
     complete = plan.complete
     if staged and Path(staged).is_dir():
         problems = gpu_donor.verify_staged(Path(staged))
@@ -890,10 +891,52 @@ def cmd_gpu_donor(args) -> int:
     if args.gpu_donor_command == "plan":
         print("Plan only -- nothing was written.")
         return 0 if not plan.problems else 3
-    dest = Path(args.donor_dir).expanduser()
+    dest = Path(args.donor_dir or
+                "~/gg-build/gpu-donor/staged").expanduser()
+    if args.gpu_donor_command == "install":
+        import os
+        if getattr(args, "elevate", False) and not (
+                hasattr(os, "geteuid") and os.geteuid() == 0):
+            from . import pipeline as pipeline_mod
+            import subprocess
+            argv = [sys.executable, "-m", "ggpatcher",
+                    "gpu-donor", "install",
+                    "--gpu-donor",
+                    getattr(args, "gpu_donor", "auto") or "auto",
+                    "--tahoe-root", args.tahoe_root or "/",
+                    "--gg-root", args.gg_root]
+            if args.donor_dir:
+                argv += ["--donor-dir", args.donor_dir]
+            if getattr(args, "ipsw_tool", ""):
+                argv += ["--ipsw-tool", args.ipsw_tool]
+            print("管理者パスワードを1回だけ求めます "
+                  "(GG Systemへの組み込み)。", flush=True)
+            return subprocess.run(pipeline_mod.elevation_command(
+                argv, os.environ.get("USER", ""))).returncode
+        gg_root = Path(args.gg_root).expanduser() \
+            if args.gg_root else None
+        if gg_root is None:
+            print("REFUSED: --gg-root <GG System mount> が必要",
+                  file=sys.stderr)
+            return 2
+        try:
+            if not (dest / "gpu-donor.json").is_file():
+                gpu_donor.stage_complete_donor_set(
+                    plan, Path(args.tahoe_root or "/"), dest,
+                    getattr(args, "ipsw_tool", "") or "")
+            lines = gpu_donor.install_donor_set(dest, gg_root)
+        except (OSError, ValueError) as exc:
+            print(f"REFUSED: {exc}", file=sys.stderr)
+            return 3
+        for line in lines:
+            print(line)
+        print("OK: GPU driverをGG Systemへ組み込んだ。"
+              "boot-profile適用で-igfxvesaが外れる")
+        return 0
     try:
-        manifest = gpu_donor.stage_donor_set(
-            plan, Path(args.tahoe_root or "/"), dest)
+        manifest = gpu_donor.stage_complete_donor_set(
+            plan, Path(args.tahoe_root or "/"), dest,
+            getattr(args, "ipsw_tool", "") or "")
     except (OSError, ValueError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 3
@@ -1972,7 +2015,7 @@ def main(argv=None) -> int:
              "generation (plan|stage, SHA256 manifest)")
     gd_sub = gd_top.add_subparsers(dest="gpu_donor_command",
                                    required=True)
-    for name in ("plan", "stage"):
+    for name in ("plan", "stage", "install"):
         gdp = gd_sub.add_parser(name)
         gdp.add_argument("--gpu-donor",
                          choices=("auto", "none"), default="auto")
@@ -1982,6 +2025,13 @@ def main(argv=None) -> int:
         gdp.add_argument("--tahoe-root", default="/")
         gdp.add_argument("--donor-dir", default="",
                          help="staging destination / verify dir")
+        gdp.add_argument("--gg-root", default="",
+                         help="GG System mount (install)")
+        gdp.add_argument("--ipsw-tool", default="",
+                         help="ipsw tool path for dyld extract")
+        gdp.add_argument("--elevate", action="store_true",
+                         help="ask the admin password once "
+                              "(GG System write)")
         gdp.set_defaults(fn=cmd_gpu_donor)
 
     c = sub.add_parser("check-upstream",
