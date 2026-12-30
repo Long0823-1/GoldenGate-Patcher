@@ -120,8 +120,24 @@ def resolve_kit_path(opts: Options, work: Path) -> Path:
     kit-out.ggpatcher.json). The assemble gate once defaulted to
     <work>/work/kit, so a GUI recreate with an empty kit field
     refused a valid kit whose sidecar declared partition_target
-    (real machine 2026-12-30 22:15)."""
-    return Path(opts.kit) if opts.kit else work / "work" / "kit-out"
+    (real machine 2026-12-30 22:15).
+
+    An explicit kit field naming the kit's parent (<work>/work)
+    or the work root (<work>) resolves to the kit-out inside it:
+    the real GUI options JSON carried kit=~/gg-build/work, so the
+    gate looked for work/kit.json + work.ggpatcher.json and
+    refused a valid kit (2026-12-30 22:19). Only a directory
+    actually containing kit-out/kit.json is descended into;
+    anything else is returned as-is and refused fail-closed."""
+    if not opts.kit:
+        return work / "work" / "kit-out"
+    kit = Path(opts.kit).expanduser()
+    if (kit / "kit.json").is_file():
+        return kit
+    for candidate in (kit / "kit-out", kit / "work" / "kit-out"):
+        if (candidate / "kit.json").is_file():
+            return candidate
+    return kit
 
 
 def stage_plan(opts: Options, work: Path) -> list[Stage]:
@@ -831,7 +847,10 @@ def assemble_gate(opts: Options, work: Path, esp_borrower=None) -> str:
     kit = resolve_kit_path(opts, work)
     if not kit_supports_partition_target(kit):
         return ("kitが capabilities.partition_target を宣言して"
-                "いません。全体消去型の組立ではTahoeが消えるため"
+                f"いません (確認したkit: {kit}、宣言ファイル: "
+                f"{kit / 'kit.json'} / "
+                f"{upstream.declarations_path(kit)})。"
+                "全体消去型の組立ではTahoeが消えるため"
                 "停止します。")
     problems = upstream.kit_manifest_problems(kit)
     pins = upstream.load_pins()

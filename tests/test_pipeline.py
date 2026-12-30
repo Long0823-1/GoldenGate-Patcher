@@ -67,6 +67,50 @@ class StagePlanTest(unittest.TestCase):
         self.assertNotIn("eraseDisk", flat)
 
 
+class ResolveKitPathTest(unittest.TestCase):
+    """Real GUI options 2026-12-30 22:19: kit=~/gg-build/work
+    (the kit's parent) refused a valid sidecar-declared kit."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = Path(self.tmp.name)
+        self.kit = self.work / "work" / "kit-out"
+        self.kit.mkdir(parents=True)
+        (self.kit / "kit.json").write_text("{}")
+        (self.work / "work" / "kit-out.ggpatcher.json").write_text(
+            json.dumps({"capabilities": {"partition_target": True}}))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def resolve(self, kit_field):
+        o = opts()
+        o.kit = kit_field
+        return pipeline.resolve_kit_path(o, self.work)
+
+    def test_empty_kit_field_is_staged_kit_out(self):
+        self.assertEqual(self.resolve(""), self.kit)
+
+    def test_explicit_kit_out(self):
+        self.assertEqual(self.resolve(str(self.kit)), self.kit)
+
+    def test_kit_parent_descends_to_kit_out(self):
+        self.assertEqual(self.resolve(str(self.work / "work")),
+                         self.kit)
+
+    def test_work_root_descends_to_kit_out(self):
+        self.assertEqual(self.resolve(str(self.work)), self.kit)
+
+    def test_gate_accepts_parent_kit_field(self):
+        from ggpatcher.cli import kit_supports_partition_target
+        self.assertTrue(kit_supports_partition_target(
+            self.resolve(str(self.work / "work"))))
+
+    def test_unknown_kit_returned_as_is_fail_closed(self):
+        bogus = self.work / "nowhere"
+        self.assertEqual(self.resolve(str(bogus)), bogus)
+
+
 class RunTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

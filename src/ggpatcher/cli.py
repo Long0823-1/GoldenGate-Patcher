@@ -190,20 +190,21 @@ def cmd_install(args) -> int:
     print("Assembly command:")
     print("   $ " + shlex.join(assemble_command(opts)))
 
-    kit = Path(opts.kit) if opts.kit else None
+    # Same kit resolution as the pipeline/recreate gate: an empty
+    # kit field means the staged <work>/work/kit-out, and a kit
+    # field naming its parent/work root descends to kit-out
+    # (real GUI options 2026-12-30 22:19).
+    work = Path(opts.work or "~/gg-build").expanduser()
+    kit = pipeline.resolve_kit_path(opts, work)
     gate = []
-    if kit is None or not kit_supports_partition_target(kit):
+    if not kit_supports_partition_target(kit):
         gate.append(
             "this kit does not declare container-target assembly "
             "(capabilities.partition_target). The inherited assembly "
             "erases a whole disk, which would destroy Tahoe.")
-    if kit is not None:
-        gate += upstream.kit_manifest_problems(kit)
-        gate += upstream.kit_commit_problems(kit, upstream.load_pins())
-        gate += upstream.kit_carrier_problems(kit)
-    else:
-        gate.append("no kit specified; its upstream commits cannot be "
-                    "verified against upstream-pins.json")
+    gate += upstream.kit_manifest_problems(kit)
+    gate += upstream.kit_commit_problems(kit, upstream.load_pins())
+    gate += upstream.kit_carrier_problems(kit)
 
     if not args.execute:
         for reason in gate:
