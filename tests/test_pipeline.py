@@ -103,7 +103,7 @@ class RunTest(unittest.TestCase):
 
     def test_full_run_drops_privilege_for_ordinary_stages(self):
         # Pre-create markers/artifacts the gates look for.
-        kit = self.work / "work" / "kit"
+        kit = self.work / "work" / "kit-out"
         kit.mkdir(parents=True)
         (kit / "kit.json").write_text(json.dumps(
             {"capabilities": {"partition_target": True}}))
@@ -734,13 +734,17 @@ class GoldenGateOCGateTest(unittest.TestCase):
         (self.efi / "OC" / "config.plist").write_bytes(b"tahoe")
         from ggpatcher import upstream
         self.pins = upstream.load_pins()
-        kit = self.work / "work" / "kit"
+        kit = self.work / "work" / "kit-out"
         kit.mkdir(parents=True)
         add_carrier(kit)
         (kit / "kit.json").write_text(json.dumps({
-            "capabilities": {"partition_target": True},
             "hao_runtime_commit": self.pins["hao-runtime"]["commit"],
             "hao_patcher_commit": self.pins["hao-patcher"]["commit"]}))
+        # partition_target lives ONLY in the sidecar, as on the
+        # real machine; the gate must read it from there with an
+        # empty kit option (recreate failure 2026-12-30 22:15).
+        upstream.declarations_path(kit).write_text(json.dumps(
+            {"capabilities": {"partition_target": True}}))
         import hashlib
         binary = self.work / "hao-assemble"
         binary.write_bytes(b"pinned-binary")

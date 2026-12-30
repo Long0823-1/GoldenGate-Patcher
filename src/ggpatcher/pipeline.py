@@ -112,6 +112,18 @@ def _clone_or_fetch(url: str, dest: str) -> list:
     return ["/bin/sh", "-c", script]
 
 
+def resolve_kit_path(opts: Options, work: Path) -> Path:
+    """The one kit location every stage/gate agrees on.
+
+    Explicit opts.kit wins; otherwise the staged kit the pipeline
+    itself produces, <work>/work/kit-out (sidecar declarations at
+    kit-out.ggpatcher.json). The assemble gate once defaulted to
+    <work>/work/kit, so a GUI recreate with an empty kit field
+    refused a valid kit whose sidecar declared partition_target
+    (real machine 2026-12-30 22:15)."""
+    return Path(opts.kit) if opts.kit else work / "work" / "kit-out"
+
+
 def stage_plan(opts: Options, work: Path) -> list[Stage]:
     """The stage list with concrete commands for this work layout.
 
@@ -128,7 +140,7 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
         pins = {}
     hao_pin = pins.get("hao-patcher", {}).get("commit", "")
     runtime_pin = pins.get("hao-runtime", {}).get("commit", "")
-    kit = opts.kit or f"{w}/work/kit-out"
+    kit = str(resolve_kit_path(opts, work))
     # Real layout (verified manual run): volgroup under
     # store/artifacts/volgroup-*/volgroup, local work folder
     # work/assemble-local. The earlier work/volgroup + work/local
@@ -759,7 +771,7 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
                                "-container", container,
                                "-confirm-container", container,
                                "-esp", opts.esp_device,
-                               opts.kit or f"{work}/work/kit-out",
+                               str(resolve_kit_path(opts, work)),
                                f"{work}/work/assemble-local"]])
         emit(stage.name, "running", stage.title)
         state.set(stage.name, "running")
@@ -816,7 +828,7 @@ def assemble_gate(opts: Options, work: Path, esp_borrower=None) -> str:
     from . import esp as esp_mod
     from . import upstream
     from .cli import kit_supports_partition_target
-    kit = Path(opts.kit) if opts.kit else work / "work" / "kit"
+    kit = resolve_kit_path(opts, work)
     if not kit_supports_partition_target(kit):
         return ("kitが capabilities.partition_target を宣言して"
                 "いません。全体消去型の組立ではTahoeが消えるため"
