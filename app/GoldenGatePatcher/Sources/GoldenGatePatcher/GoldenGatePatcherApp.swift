@@ -180,6 +180,17 @@ struct ContentView: View {
         return parts.joined(separator: "\n")
     }
 
+    private var bootProfileConfirmMessage: String {
+        let oclp = oclpWifiBt ? "あり" : "なし (既定)"
+        let services = servicesEnabled
+            ? "有効 (既定、Bluetooth kextはTahoe構成流用)" : "無効"
+        return "-igfxvesa (VESA/ソフトウェア描画)、"
+            + "OCLP Wi-Fi/Bluetoothパッチ\(oclp)、"
+            + "非必須kext無効化、"
+            + "bluetoothd/searchpartyd/mds\(services)を適用します。"
+            + "適用前にESP全体をバックアップします。"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("GoldenGate Patcher").font(.title2).bold()
@@ -472,16 +483,7 @@ struct ContentView: View {
             }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("-igfxvesa (VESA/ソフトウェア描画)、"
-                 + "OCLP Wi-Fi/Bluetoothパッチ"
-                 + (oclpWifiBt ? "あり" : "なし (既定)")
-                 + "、非必須kext無効化、bluetoothd/"
-                 + "searchpartyd/mds"
-                 + (servicesEnabled ? "有効 (既定、Bluetooth"
-                      + "kextはTahoe構成流用)"
-                      : "無効")
-                 + "を適用します。"
-                 + "適用前にESP全体をバックアップします。")
+            Text(bootProfileConfirmMessage)
         }
         .confirmationDialog(
             "Golden Gateを再生成しますか？",
