@@ -315,6 +315,8 @@ def _volgroup_path(work: Path) -> str:
 
 def stage_done(stage: Stage, work: Path, state: State) -> bool:
     status = state.get(stage.name).get("status")
+    if not stage.marker:
+        return False  # preflight/build-assemble re-prove each run
     if status == "done":
         if stage.marker and not (work / stage.marker).exists():
             return False  # artifact vanished; redo the stage
