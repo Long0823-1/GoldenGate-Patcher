@@ -125,6 +125,11 @@ def kit_commit_problems(kit: Path, pins: dict) -> list[str]:
     problems = []
     for name in PIN_NAMES:
         pin = pins[name]["commit"]
+        # A kit staged at an older hao-patcher commit stays valid when
+        # only the assemble binary moved (e.g. the already-unmounted
+        # fix): those commits are listed explicitly, never assumed.
+        accepted = [pin] + list(
+            pins[name].get("also_accepted_kit_commits") or [])
         got = recorded.get(name)
         if got is None:
             if name == "hao-runtime":
@@ -132,11 +137,47 @@ def kit_commit_problems(kit: Path, pins: dict) -> list[str]:
                     "kit manifest does not record hao_runtime_commit; "
                     "refusing to assume it matches pin "
                     f"{_short(pin)} (rebuild the kit so it records it)")
-        elif not (pin.startswith(got) or got.startswith(pin)):
+        elif not any(a.startswith(got) or got.startswith(a)
+                     for a in accepted):
             problems.append(
                 f"kit was built against {name} {_short(got)}, but the "
                 f"pin is {_short(pin)}; rebuild the kit or update the "
                 "pin after verifying compatibility")
+    return problems
+
+
+def assemble_binary_problems(work: Path, pins: dict) -> list[str]:
+    """The hao-assemble binary must be the pinned build, not a stale
+    file left in the work dir (2026-12-30: an old binary without the
+    already-unmounted fix failed the real assembly). Provenance is
+    written by the build-assemble stage; missing/mismatched is a
+    refusal, never an assumption."""
+    import os
+    binary = work / "hao-assemble"
+    provenance = work / "hao-assemble.json"
+    pin = pins["hao-patcher"]["commit"]
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        return [f"hao-assemble binary {binary} is missing or not "
+                "executable; run the build-assemble stage"]
+    try:
+        record = json.loads(provenance.read_text())
+    except (OSError, ValueError):
+        return [f"hao-assemble provenance {provenance} is missing or "
+                "unreadable; refusing to use a binary of unknown "
+                "origin (run the build-assemble stage)"]
+    problems = []
+    got = str(record.get("hao_patcher_commit") or "")
+    if not (pin.startswith(got) and got) and not got.startswith(pin):
+        problems.append(
+            f"hao-assemble was built from hao-patcher {_short(got) or '(unrecorded)'}, "
+            f"but the pin is {_short(pin)}; refusing a stale binary "
+            "(run the build-assemble stage)")
+    recorded_sha = str(record.get("sha256") or "")
+    actual_sha = hashlib.sha256(binary.read_bytes()).hexdigest()
+    if recorded_sha != actual_sha:
+        problems.append(
+            "hao-assemble binary differs from its provenance sha256; "
+            "refusing it (run the build-assemble stage)")
     return problems
 
 

@@ -18,7 +18,8 @@ class StagePlanTest(unittest.TestCase):
         self.assertEqual(
             [s.name for s in stages],
             ["preflight", "fetch-inputs", "made-on-mac", "payload",
-             "kc-link", "stage-kit", "esp-backup", "assemble"])
+             "kc-link", "stage-kit", "esp-backup", "build-assemble",
+             "assemble"])
         self.assertEqual([s.name for s in stages if s.privileged],
                          ["kc-link", "assemble"])
 
@@ -199,6 +200,19 @@ class AssembleRunTest(unittest.TestCase):
 
             def runner(cmd, as_user="", log_path=None):
                 calls.append((cmd, log_path))
+                if "build-assemble" in cmd:
+                    # The real stage builds the pinned binary and
+                    # writes its provenance; simulate both.
+                    import hashlib
+                    binary = work / "hao-assemble"
+                    binary.write_bytes(b"pinned-binary")
+                    binary.chmod(0o755)
+                    (work / "hao-assemble.json").write_text(
+                        json.dumps({
+                            "hao_patcher_commit":
+                                pins["hao-patcher"]["commit"],
+                            "sha256": hashlib.sha256(
+                                b"pinned-binary").hexdigest()}))
                 return 0
 
             out = io.StringIO()
@@ -289,3 +303,74 @@ class StageKitDeclarationsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AssembleBinaryGateTest(unittest.TestCase):
+    """A stale hao-assemble in the work dir must never be used
+    (2026-12-30: old binary without the already-unmounted fix)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = Path(self.tmp.name)
+        from ggpatcher import upstream
+        self.upstream = upstream
+        self.pins = upstream.load_pins()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _binary(self, commit, sha_ok=True):
+        import hashlib
+        binary = self.work / "hao-assemble"
+        binary.write_bytes(b"fake-binary")
+        binary.chmod(0o755)
+        sha = hashlib.sha256(b"fake-binary").hexdigest()
+        (self.work / "hao-assemble.json").write_text(json.dumps(
+            {"hao_patcher_commit": commit,
+             "sha256": sha if sha_ok else "0" * 64}))
+
+    def test_missing_binary_refused(self):
+        problems = self.upstream.assemble_binary_problems(
+            self.work, self.pins)
+        self.assertTrue(any("missing" in p for p in problems))
+
+    def test_stale_binary_refused(self):
+        self._binary("632c97dc33c99557571cf1ef94618c443aba6336")
+        problems = self.upstream.assemble_binary_problems(
+            self.work, self.pins)
+        self.assertTrue(any("stale binary" in p for p in problems))
+
+    def test_tampered_binary_refused(self):
+        self._binary(self.pins["hao-patcher"]["commit"], sha_ok=False)
+        problems = self.upstream.assemble_binary_problems(
+            self.work, self.pins)
+        self.assertTrue(any("provenance sha256" in p
+                            for p in problems))
+
+    def test_pinned_binary_accepted(self):
+        self._binary(self.pins["hao-patcher"]["commit"])
+        self.assertEqual(self.upstream.assemble_binary_problems(
+            self.work, self.pins), [])
+
+    def test_old_kit_commit_still_accepted(self):
+        kit = self.work / "kit"
+        kit.mkdir()
+        (kit / "kit.json").write_text("{}")
+        (self.work / "kit.ggpatcher.json").write_text(json.dumps({
+            "hao_patcher_commit":
+                "632c97dc33c99557571cf1ef94618c443aba6336",
+            "hao_runtime_commit":
+                self.pins["hao-runtime"]["commit"]}))
+        self.assertEqual(self.upstream.kit_commit_problems(
+            kit, self.pins), [])
+
+    def test_fetch_checks_out_pins(self):
+        stages = pipeline.stage_plan(opts(), self.work)
+        fetch = [s for s in stages if s.name == "fetch-inputs"][0]
+        flat = [" ".join(c) for c in fetch.commands]
+        self.assertTrue(any("checkout --detach "
+                            + self.pins["hao-patcher"]["commit"] in c
+                            for c in flat))
+        self.assertTrue(any("checkout --detach "
+                            + self.pins["hao-runtime"]["commit"] in c
+                            for c in flat))

@@ -274,6 +274,72 @@ def cmd_pipeline_esp_backup(args) -> int:
     return 0
 
 
+def cmd_pipeline_build_assemble(args) -> int:
+    """Build hao-assemble from the pinned hao-patcher clone.
+
+    The binary in the work dir is never trusted as found: it is rebuilt
+    from the clone at the pinned commit and a provenance record
+    (commit + sha256) is written beside it. The assemble gate refuses
+    a missing, stale or tampered binary (2026-12-30: a stale binary
+    without the already-unmounted fix failed the real assembly).
+    """
+    import hashlib
+    import os
+    import platform
+    import shutil
+    import subprocess
+    work = Path(args.work)
+    clone = work / "hao-patcher"
+    pin = upstream.load_pins()["hao-patcher"]["commit"]
+    head = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"],
+                          capture_output=True, text=True)
+    if head.returncode != 0 or head.stdout.strip() != pin:
+        print(f"REFUSED: hao-patcher clone {clone} is not at the "
+              f"pinned commit {pin[:12]} (HEAD "
+              f"{head.stdout.strip()[:12] or 'unreadable'}). "
+              "fetch-inputs checks the pin out; refusing to build "
+              "hao-assemble from anything else.", file=sys.stderr)
+        return 3
+    go = shutil.which("go")
+    if not go:
+        for candidate in (work / "toolchain" / "go" / "bin" / "go",
+                          Path("/opt/homebrew/bin/go"),
+                          Path("/usr/local/go/bin/go")):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                go = str(candidate)
+                break
+    if not go:
+        print("REFUSED: Go toolchain not found (PATH, "
+              f"{work}/toolchain/go/bin/go, /opt/homebrew/bin/go, "
+              "/usr/local/go/bin/go). Install Go or place it in the "
+              "work toolchain; refusing to reuse an existing "
+              "hao-assemble binary of unknown origin.",
+              file=sys.stderr)
+        return 3
+    arch = {"x86_64": "amd64", "arm64": "arm64"}.get(
+        platform.machine(), "amd64")
+    binary = work / "hao-assemble"
+    tmp = work / "hao-assemble.building"
+    env = dict(os.environ, GOOS="darwin", GOARCH=arch,
+               CGO_ENABLED="0")
+    proc = subprocess.run(
+        [go, "build", "-o", str(tmp), "./cmd/hao-assemble/"],
+        cwd=clone, env=env)
+    if proc.returncode != 0:
+        print(f"hao-assemble build failed (rc={proc.returncode})",
+              file=sys.stderr)
+        return proc.returncode
+    tmp.chmod(0o755)
+    tmp.replace(binary)
+    record = {"hao_patcher_commit": pin,
+              "sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
+    (work / "hao-assemble.json").write_text(
+        json.dumps(record, indent=1) + "\n")
+    print(f"hao-assemble built from hao-patcher {pin[:12]}: "
+          f"{binary} sha256 {record['sha256'][:12]}…")
+    return 0
+
+
 def cmd_check_upstream(args) -> int:
     statuses = upstream.check_upstream(upstream.load_pins())
     if args.json:
@@ -395,6 +461,9 @@ def main(argv=None) -> int:
     eb.add_argument("--work", required=True)
     eb.add_argument("--esp-device", required=True)
     eb.set_defaults(fn=cmd_pipeline_esp_backup)
+    ba = pl_sub.add_parser("build-assemble")
+    ba.add_argument("--work", required=True)
+    ba.set_defaults(fn=cmd_pipeline_build_assemble)
 
     c = sub.add_parser("check-upstream",
                        help="compare hao-patcher / hao-runtime HEADs "

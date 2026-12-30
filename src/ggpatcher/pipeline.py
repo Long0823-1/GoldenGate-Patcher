@@ -9,6 +9,9 @@ Stages (in order):
   kc-link        Boot KC link with donor kmutil        [privileged]
   stage-kit      stage the installer kit + declarations
   esp-backup     back up the existing ESP before any write to it
+  build-assemble build hao-assemble from the pinned hao-patcher clone
+                 and record its provenance (commit + sha256); a stale
+                 binary left in the work dir is never used
   assemble       hao-assemble into the target container [privileged]
 
 Privilege model ("ask once at the start"): the GUI/CLI starts the
@@ -84,6 +87,13 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
     w = str(work)
     hao = f"{w}/hao-patcher"
     arm = f"{w}/Linux-Subsystem-for-macOS-ARM-Support"
+    from . import upstream
+    try:
+        pins = upstream.load_pins()
+    except (OSError, ValueError):
+        pins = {}
+    hao_pin = pins.get("hao-patcher", {}).get("commit", "")
+    runtime_pin = pins.get("hao-runtime", {}).get("commit", "")
     kit = opts.kit or f"{w}/work/kit"
     container = opts.container or "<container>"
     esp = opts.esp_device or "<esp>"
@@ -98,8 +108,12 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
               commands=[
                   ["git", "clone", "--filter=blob:none",
                    UPSTREAMS["hao-patcher"], hao],
+                  # Pinned checkouts: never build against moving HEAD.
+                  ["git", "-C", hao, "checkout", "--detach", hao_pin],
                   ["git", "clone", "--filter=blob:none",
                    UPSTREAMS["hao-runtime"], f"{w}/hao-runtime"],
+                  ["git", "-C", f"{w}/hao-runtime", "checkout",
+                   "--detach", runtime_pin],
                   ["git", "clone", "--filter=blob:none",
                    UPSTREAMS["Linux-Subsystem-for-macOS-ARM-Support"],
                    arm],
@@ -130,6 +144,11 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
               commands=[[sys.executable, "-m", "ggpatcher",
                          "pipeline", "esp-backup",
                          "--work", w, "--esp-device", esp]]),
+        Stage("build-assemble", "hao-assembleをpinからビルド",
+              marker="hao-assemble.json",
+              commands=[[sys.executable, "-m", "ggpatcher",
+                         "pipeline", "build-assemble",
+                         "--work", w]]),
         Stage("assemble", "対象コンテナへ組立", privileged=True,
               marker="work/assemble-complete",
               commands=[[f"{w}/hao-assemble",
@@ -430,7 +449,9 @@ def assemble_gate(opts: Options, work: Path) -> str:
                 "いません。全体消去型の組立ではTahoeが消えるため"
                 "停止します。")
     problems = upstream.kit_manifest_problems(kit)
-    problems += upstream.kit_commit_problems(kit, upstream.load_pins())
+    pins = upstream.load_pins()
+    problems += upstream.kit_commit_problems(kit, pins)
+    problems += upstream.assemble_binary_problems(work, pins)
     if problems:
         return "; ".join(problems)
     if not (work / "backup" / "esp-backup.tar").exists():
