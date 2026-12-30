@@ -48,10 +48,10 @@ class StagePlanTest(unittest.TestCase):
             ["preflight", "fetch-inputs", "made-on-mac", "payload",
              "kc-link", "stage-kit", "esp-backup", "gg-config",
              "refind", "build-assemble", "assemble", "picker",
-             "assistant-app"])
+             "boot-profile", "assistant-app"])
         self.assertEqual([s.name for s in stages if s.privileged],
                          ["kc-link", "gg-config", "refind", "assemble",
-                          "picker", "assistant-app"])
+                          "picker", "boot-profile", "assistant-app"])
 
     def test_assemble_names_target_and_never_erases(self):
         stages = pipeline.stage_plan(opts(), Path("/tmp/gg-test"))

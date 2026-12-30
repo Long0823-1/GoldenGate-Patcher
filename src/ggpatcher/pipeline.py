@@ -230,6 +230,17 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
                          "--partition-name", opts.partition_name,
                          "--verbose-boot" if opts.verbose_boot
                          else "--no-verbose-boot"]]),
+        # Minimal first-boot profile: -igfxvesa, OCLP Wi-Fi/BT
+        # off unless Tahoe's configuration has it, crash-loop
+        # launchd services disabled in GG Data.
+        Stage("boot-profile", "最小起動プロファイル",
+              privileged=True,
+              marker="boot-profile/boot-profile.json",
+              commands=[[sys.executable, "-m", "ggpatcher",
+                         "pipeline", "boot-profile",
+                         "--work", w, "--esp-device", esp,
+                         "--partition-name",
+                         opts.partition_name]]),
         Stage("assistant-app", "アシスタントApp同梱 (/Applications)",
               privileged=True,
               marker=("assistant-app/assistant.json"

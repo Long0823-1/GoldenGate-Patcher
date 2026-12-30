@@ -91,6 +91,13 @@ struct ContentView: View {
     @State private var confirmCleanup = false
     @State private var confirmSeparate = false
     @State private var confirmRecreate = false
+    @State private var confirmBootProfile = false
+    // OCLP Wi-Fi/Bluetooth patches: selectable per environment.
+    // Default off; the core infers the initial value from the
+    // Tahoe configuration when the toggle is left untouched via
+    // plan. Turning it on keeps Wi-Fi/BT kexts and services.
+    @State private var oclpWifiBt = false
+    @State private var ggDataDir = "/Volumes/Golden Gate - Data"
     // Recreate size defaults to the verified 86GB container.
     @State private var recreateSizeGiB = 86
 
@@ -108,6 +115,7 @@ struct ContentView: View {
         ("build-assemble", "hao-assembleをpinからビルド"),
         ("assemble", "対象コンテナへ組立 (管理者)"),
         ("picker", "ピッカー絞り込み・ボリューム名 (管理者)"),
+        ("boot-profile", "最小起動プロファイル (管理者)"),
         ("assistant-app", "アシスタントApp同梱 (管理者)"),
     ]
     /// Recreate runs show their deletion stage first.
@@ -296,6 +304,21 @@ struct ContentView: View {
             }
             .disabled(running)
             HStack {
+                Toggle("OCLP Wi-Fi/Bluetoothパッチ",
+                       isOn: $oclpWifiBt)
+                TextField("GG Data", text: $ggDataDir)
+            }
+            .disabled(running)
+            HStack {
+                Button("最小起動プロファイル計画") {
+                    runCore(bootProfileArgs(execute: false))
+                }
+                Button("最小起動プロファイルを適用") {
+                    confirmBootProfile = true
+                }
+            }
+            .disabled(running)
+            HStack {
                 Button("GG側OC生成計画") {
                     runCore(separateArgs(execute: false))
                 }
@@ -437,6 +460,21 @@ struct ContentView: View {
                  + "ものは消しません。")
         }
         .confirmationDialog(
+            "最小起動プロファイルを適用しますか？",
+            isPresented: $confirmBootProfile) {
+            Button("適用", role: .destructive) {
+                runCore(bootProfileArgs(execute: true))
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("-igfxvesa (VESA/ソフトウェア描画)、"
+                 + "OCLP Wi-Fi/Bluetoothパッチ"
+                 + (oclpWifiBt ? "あり" : "なし (既定)")
+                 + "、非必須kext無効化、crash-loopする"
+                 + "launchdサービス無効化を適用します。"
+                 + "適用前にESP全体をバックアップします。")
+        }
+        .confirmationDialog(
             "Golden Gateを再生成しますか？",
             isPresented: $confirmRecreate) {
             Button("削除して再生成", role: .destructive) {
@@ -486,6 +524,23 @@ struct ContentView: View {
             args += ["--execute", "--confirm",
                      "--backup", NSHomeDirectory()
                         + "/gg-build/backup/esp-before-picker-"
+                        + stamp + ".tar"]
+        }
+        return args
+    }
+
+    private func bootProfileArgs(execute: Bool) -> [String] {
+        var args = ["boot-profile", execute ? "apply" : "plan",
+                    "--efi-dir", efiDir,
+                    "--gg-data-dir", ggDataDir,
+                    oclpWifiBt ? "--oclp-wifi-bt"
+                               : "--no-oclp-wifi-bt"]
+        if execute {
+            let stamp = ISO8601DateFormatter().string(from: Date())
+                .replacingOccurrences(of: ":", with: "")
+            args += ["--execute", "--confirm",
+                     "--backup", NSHomeDirectory()
+                        + "/gg-build/backup/esp-before-boot-profile-"
                         + stamp + ".tar"]
         }
         return args

@@ -739,6 +739,132 @@ def cmd_picker(args) -> int:
     return 0
 
 
+def cmd_boot_profile(args) -> int:
+    """Minimal first-boot profile, plan or apply.
+
+    -igfxvesa (VESA/software rendering), OCLP Wi-Fi/Bluetooth
+    patches off by default (selectable; initial value inferred
+    from the Tahoe configuration), non-essential kexts off, and
+    crash-looping launchd services disabled in GG Data.
+    """
+    import plistlib
+    from . import boot_profile, esp as esp_mod
+    efi = Path(args.efi_dir).expanduser()
+    gg_path = efi / esp_mod.GG_OC_DIR / "config.plist"
+    if not gg_path.is_file():
+        print(f"REFUSED: Golden Gate config not found: {gg_path}",
+              file=sys.stderr)
+        return 2
+    oclp = args.oclp_wifi_bt
+    if oclp is None:
+        tahoe_path = esp_mod.tahoe_oc_dir(efi) / "config.plist"
+        tahoe = plistlib.loads(tahoe_path.read_bytes()) \
+            if tahoe_path.is_file() else {}
+        oclp = boot_profile.infer_oclp_wifi_bt(tahoe)
+        print(f"OCLP Wi-Fi/Bluetoothパッチ: Tahoe構成から推測して"
+              f"{'あり' if oclp else 'なし (既定)'}")
+    else:
+        print(f"OCLP Wi-Fi/Bluetoothパッチ: "
+              f"{'あり' if oclp else 'なし'} (明示指定)")
+    gg = plistlib.loads(gg_path.read_bytes())
+    gg_new, report = boot_profile.apply_boot_profile(
+        gg, minimal=args.minimal, oclp_wifi_bt=oclp)
+    for change in report.changes:
+        print(f"  GG config: {change}")
+    if not report.changes:
+        print("  GG config: 差分なし (適用済み)")
+    data_root = Path(args.gg_data_dir).expanduser() \
+        if args.gg_data_dir else None
+    if data_root is not None:
+        _p, _c, _n, changes = boot_profile.disabled_plist_plan(
+            data_root, minimal=args.minimal, oclp_wifi_bt=oclp)
+        for change in changes:
+            print(f"  GG Data: {change}")
+        if not changes:
+            print("  GG Data: launchd差分なし (適用済み)")
+    if args.boot_profile_command == "plan" or not args.execute:
+        print("Plan only -- nothing was written. "
+              "Apply with --execute --confirm --backup <tar>.")
+        return 0
+    if not args.confirm or not args.backup:
+        print("REFUSED: --confirm and --backup <path.tar> are "
+              "required to apply.", file=sys.stderr)
+        return 2
+    try:
+        _backup_esp_tar(efi, Path(args.backup).expanduser())
+    except (OSError, FileExistsError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 3
+    if gg_new != gg:
+        gg_path.write_bytes(plistlib.dumps(gg_new))
+        print(f"Golden Gate config更新: {gg_path}")
+    if data_root is not None:
+        path, changes = boot_profile.write_disabled_plist(
+            data_root, minimal=args.minimal, oclp_wifi_bt=oclp)
+        print(f"launchd disabled更新: {path} ({len(changes)}件)")
+    print("OK: 最小起動プロファイルを適用しました。")
+    return 0
+
+
+def cmd_pipeline_boot_profile(args) -> int:
+    """Pipeline stage: minimal first-boot profile post-assembly."""
+    import plistlib
+    from . import boot_profile, esp as esp_mod
+    work = Path(args.work)
+    marker_dir = work / "boot-profile"
+    marker_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        _tahoe, gg_group, problems = _apfs_groups(
+            args.partition_name)
+    except (OSError, ValueError) as exc:
+        print(f"REFUSED: ボリュームを確認できません ({exc})。",
+              file=sys.stderr)
+        return 3
+    if problems or gg_group is None:
+        print("REFUSED: " + "; ".join(problems), file=sys.stderr)
+        return 3
+    record = {"minimal": True, "changes": []}
+    with esp_mod.borrow_esp_mount(args.esp_device) as mount:
+        if not mount:
+            print(f"REFUSED: ESP {args.esp_device} を確認できません。",
+                  file=sys.stderr)
+            return 3
+        efi = Path(mount) / "EFI"
+        backup = work / "backup" / "esp-before-boot-profile.tar"
+        if not backup.exists():
+            _backup_esp_tar(efi, backup)
+        tahoe_path = esp_mod.tahoe_oc_dir(efi) / "config.plist"
+        tahoe = plistlib.loads(tahoe_path.read_bytes()) \
+            if tahoe_path.is_file() else {}
+        oclp = boot_profile.infer_oclp_wifi_bt(tahoe)
+        record["oclp_wifi_bt"] = oclp
+        gg_path = efi / esp_mod.GG_OC_DIR / "config.plist"
+        gg = plistlib.loads(gg_path.read_bytes())
+        gg_new, report = boot_profile.apply_boot_profile(
+            gg, minimal=True, oclp_wifi_bt=oclp)
+        if gg_new != gg:
+            gg_path.write_bytes(plistlib.dumps(gg_new))
+        record["changes"] += report.changes
+    device = gg_group.device("Data")
+    with esp_mod.borrow_volume_mount(device) as mount:
+        if not mount:
+            print(f"REFUSED: Golden Gate Data ({device}) を"
+                  "マウントできません。", file=sys.stderr)
+            return 3
+        _path, changes = boot_profile.write_disabled_plist(
+            Path(mount), minimal=True,
+            oclp_wifi_bt=record["oclp_wifi_bt"])
+        record["changes"] += changes
+    (marker_dir / "boot-profile.json").write_text(
+        json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+    for change in record["changes"]:
+        print(f"  {change}")
+    print("最小起動プロファイル適用完了 "
+          f"(OCLP Wi-Fi/Bluetooth: "
+          f"{'あり' if record['oclp_wifi_bt'] else 'なし'})。")
+    return 0
+
+
 def cmd_esp_cleanup(args) -> int:
     """ESP automatic space ensuring: enumerate, then delete.
 
@@ -1281,6 +1407,14 @@ def main(argv=None) -> int:
     aa.add_argument("--assistant-app", default="")
     aa.add_argument("--no-bundle", action="store_true")
     aa.set_defaults(fn=cmd_pipeline_assistant_app)
+    bp = pl_sub.add_parser(
+        "boot-profile",
+        help="minimal first-boot profile (-igfxvesa, OCLP "
+             "Wi-Fi/Bluetooth off unless Tahoe has it)")
+    bp.add_argument("--work", required=True)
+    bp.add_argument("--esp-device", required=True)
+    bp.add_argument("--partition-name", default="Golden Gate")
+    bp.set_defaults(fn=cmd_pipeline_boot_profile)
 
     rc_top = sub.add_parser(
         "recreate",
@@ -1428,6 +1562,31 @@ def main(argv=None) -> int:
         ap_.add_argument("--execute", action="store_true")
         ap_.add_argument("--confirm", action="store_true")
         ap_.set_defaults(fn=cmd_assistant_app)
+
+    bp_top = sub.add_parser(
+        "boot-profile",
+        help="minimal first-boot profile: -igfxvesa, OCLP "
+             "Wi-Fi/Bluetooth selectable (default inferred from "
+             "Tahoe, off when absent), crash-loop services off")
+    bp_sub = bp_top.add_subparsers(dest="boot_profile_command",
+                                   required=True)
+    for name in ("plan", "apply"):
+        bpp = bp_sub.add_parser(name)
+        bpp.add_argument("--efi-dir", default="/Volumes/EFI/EFI")
+        bpp.add_argument("--gg-data-dir", default="",
+                         help="mounted Golden Gate Data root")
+        bpp.add_argument("--minimal",
+                         action=argparse.BooleanOptionalAction,
+                         default=True)
+        bpp.add_argument("--oclp-wifi-bt",
+                         action=argparse.BooleanOptionalAction,
+                         default=None,
+                         help="OCLP Wi-Fi/Bluetooth patches "
+                              "(default: inferred from Tahoe)")
+        bpp.add_argument("--backup", default="")
+        bpp.add_argument("--execute", action="store_true")
+        bpp.add_argument("--confirm", action="store_true")
+        bpp.set_defaults(fn=cmd_boot_profile)
 
     c = sub.add_parser("check-upstream",
                        help="compare hao-patcher / hao-runtime HEADs "
