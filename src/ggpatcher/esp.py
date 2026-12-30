@@ -313,8 +313,17 @@ def set_verbose_boot(config: dict, enabled: bool,
     had = "-v" in tokens
     if enabled and not had:
         tokens.append("-v")
+    # Panic capture while verbose (measured 2026-12-30: a GG
+    # kernel panic before launchd left no log anywhere, so the
+    # next boot must keep symbols and not auto-reboot past the
+    # panic text). Removed together with -v after a confirmed
+    # boot.
+    for token in ("debug=0x100", "keepsyms=1"):
+        if enabled and token not in tokens:
+            tokens.append(token)
     if not enabled:
-        tokens = [t for t in tokens if t != "-v"]
+        tokens = [t for t in tokens
+                  if t not in ("-v", "debug=0x100", "keepsyms=1")]
     if not known and not enabled:
         return notes            # nothing of ours to remove; do not wipe
     if "boot-args" in add or known or enabled:
@@ -418,6 +427,24 @@ def apply_picker_config(config: dict, instance_id: str, *,
     if verbose_boot is not None:
         report.changes += set_verbose_boot(
             merged, verbose_boot, nvram_boot_args)
+        if clear_entries and verbose_boot:
+            # Panic capture on the GG side while verbose: OC
+            # debug log to the ESP plus Apple panic logging, so
+            # an early kernel panic is diagnosable from Tahoe.
+            debug = misc.setdefault("Debug", {})
+            for key, value in (("AppleDebug", True),
+                               ("ApplePanic", True),
+                               ("Target", 67)):
+                if debug.get(key) != value:
+                    debug[key] = value
+                    report.changes.append(
+                        f"Misc>Debug>{key}={value} (panic捕捉)")
+            quirks = merged.setdefault("Kernel", {}) \
+                .setdefault("Quirks", {})
+            if quirks.get("PanicNoKextDump") is not False:
+                quirks["PanicNoKextDump"] = False
+                report.changes.append(
+                    "PanicNoKextDump=false (panic捕捉)")
     return merged, report
 
 

@@ -126,13 +126,27 @@ class PickerConfigTest(unittest.TestCase):
             nvram_boot_args="amfi_get_out_of_my_way=1")
         args2 = gg2["NVRAM"]["Add"][esp.BOOT_ARGS_GUID]["boot-args"]
         self.assertEqual(set(args2.split()),
-                         {"amfi_get_out_of_my_way=1", "-v"})
+                         {"amfi_get_out_of_my_way=1", "-v",
+                          "debug=0x100", "keepsyms=1"})
         # Unknown NVRAM: -v added without Delete (never wipe flags).
         gg3, _ = esp.make_golden_gate_config(
             config, "intel-kbl", verbose_boot=True)
         self.assertNotIn(
             "boot-args",
             gg3["NVRAM"].get("Delete", {}).get(esp.BOOT_ARGS_GUID, []))
+
+    def test_verbose_panic_capture_on_gg_side(self):
+        # Measured 2026-12-30: GG kernel panic before launchd
+        # left no log; verbose standard must capture it.
+        gg, _ = esp.make_golden_gate_config(tahoe_config(), "intel-kbl")
+        debug = gg["Misc"]["Debug"]
+        self.assertTrue(debug["AppleDebug"])
+        self.assertTrue(debug["ApplePanic"])
+        self.assertEqual(debug["Target"], 67)
+        self.assertFalse(gg["Kernel"]["Quirks"]["PanicNoKextDump"])
+        args = gg["NVRAM"]["Add"][esp.BOOT_ARGS_GUID]["boot-args"]
+        self.assertIn("debug=0x100", args.split())
+        self.assertIn("keepsyms=1", args.split())
 
     def test_options_defaults(self):
         opts = Options()

@@ -985,7 +985,8 @@ def cmd_boot_profile(args) -> int:
     gg_new, report = boot_profile.apply_boot_profile(
         gg, tahoe or None, minimal=args.minimal, oclp_wifi_bt=oclp,
         services=args.services, wifi_alt=wifi_alt,
-        eric_bt=eric_bt, gpu_donor_complete=donor_complete)
+        eric_bt=eric_bt, gpu_donor_complete=donor_complete,
+        gpu_accelerate=getattr(args, "gpu_accelerate", False))
     for line in _wifi_alt_plan_lines(efi, wifi_alt, eric_bt):
         print(line)
     for change in report.changes:
@@ -1148,7 +1149,8 @@ def cmd_pipeline_boot_profile(args) -> int:
         gg_new, report = boot_profile.apply_boot_profile(
             gg, tahoe or None, minimal=True, oclp_wifi_bt=oclp,
             services=args.services, wifi_alt=wifi_alt,
-            eric_bt=eric_bt, gpu_donor_complete=donor_complete)
+            eric_bt=eric_bt, gpu_donor_complete=donor_complete,
+            gpu_accelerate=getattr(args, "gpu_accelerate", False))
         record["services"] = args.services
         bt_plan = boot_profile.kext_files_plan(
             efi, gg_new, esp_mod.tahoe_oc_dir(efi))
@@ -1983,6 +1985,16 @@ def main(argv=None) -> int:
                               "auto; acceleration only when the "
                               "donor set incl. Metal driver "
                               "binary is complete)")
+        bpp.add_argument("--gpu-accelerate",
+                         action=argparse.BooleanOptionalAction,
+                         default=False,
+                         help="enable GPU acceleration "
+                              "(-igfxvesa removed) when the "
+                              "donor set is complete; default "
+                              "off: first boot is software "
+                              "rendering (measured kernel panic "
+                              "2026-12-30), enable after a "
+                              "confirmed desktop")
         bpp.add_argument("--cpu-brand", default="",
                          help="CPU brand string override "
                               "(default: sysctl)")

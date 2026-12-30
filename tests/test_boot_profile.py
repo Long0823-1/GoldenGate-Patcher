@@ -343,3 +343,20 @@ class EspSpaceTest(unittest.TestCase):
             efi, plan, needed_bytes=1000, free_bytes=0)
         assert not log.exists()
         assert report.freed_bytes >= 1000
+
+
+class GpuAccelerateTest(unittest.TestCase):
+    def test_donor_complete_still_safe_first_boot(self):
+        # Measured 2026-12-30 kernel panic with acceleration on
+        # first boot: donor complete alone keeps -igfxvesa.
+        new, _ = bp.apply_boot_profile(
+            config(), tahoe(), gpu_donor_complete=True)
+        args = new["NVRAM"]["Add"][bp.BOOT_ARGS_GUID]["boot-args"]
+        assert "-igfxvesa" in args.split()
+
+    def test_accelerate_opt_in_removes_igfxvesa(self):
+        new, _ = bp.apply_boot_profile(
+            config(), tahoe(), gpu_donor_complete=True,
+            gpu_accelerate=True)
+        args = new["NVRAM"]["Add"][bp.BOOT_ARGS_GUID]["boot-args"]
+        assert "-igfxvesa" not in args.split()

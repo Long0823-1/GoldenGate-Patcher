@@ -114,8 +114,14 @@ class BootProfileDonorTest(unittest.TestCase):
             self.assertEqual(entry["MaxKernel"], "27.99.99")
 
     def test_complete_donor_removes_igfxvesa(self):
+        # Acceleration is opt-in after a confirmed desktop
+        # (measured first-boot kernel panic 2026-12-30).
         new, _ = bp.apply_boot_profile(
             _config("-igfxvesa"), gpu_donor_complete=True)
+        self.assertIn("-igfxvesa", self._args(new))
+        new, _ = bp.apply_boot_profile(
+            _config("-igfxvesa"), gpu_donor_complete=True,
+            gpu_accelerate=True)
         self.assertNotIn("-igfxvesa", self._args(new))
 
     def test_idempotent(self):

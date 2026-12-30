@@ -111,6 +111,10 @@ struct ContentView: View {
     // donor set incl. Metal driver binary is complete; until
     // then -igfxvesa software rendering reaches the GUI.
     @State private var gpuDonor = "auto"
+    // Acceleration is opt-in after a confirmed desktop; the
+    // first boot with the donor driver installed kernel-
+    // panicked before launchd (measured 2026-12-30).
+    @State private var gpuAccelerate = false
     @State private var ggSystemDir = "/Volumes/macOS 1"
     @State private var ericBt = true
     @State private var ggDataDir = "/Volumes/Golden Gate - Data"
@@ -351,6 +355,8 @@ struct ContentView: View {
                     Text("なし").tag("none")
                 }
                 Toggle("Eric BlueToolFixup", isOn: $ericBt)
+                Toggle("GPU加速 (デスクトップ確認後)",
+                       isOn: $gpuAccelerate)
                 Picker("TahoeドナーGPU driver", selection: $gpuDonor) {
                     Text("自動 (CPU/GPU世代で選択)").tag("auto")
                     Text("なし (ソフトウェア描画)").tag("none")
@@ -596,7 +602,9 @@ struct ContentView: View {
                                     : "--no-services",
                     "--wifi-alt", wifiAlt,
                     ericBt ? "--eric-bt" : "--no-eric-bt",
-                    "--gpu-donor", gpuDonor]
+                    "--gpu-donor", gpuDonor,
+                    gpuAccelerate ? "--gpu-accelerate"
+                                  : "--no-gpu-accelerate"]
         if execute {
             let stamp = ISO8601DateFormatter().string(from: Date())
                 .replacingOccurrences(of: ":", with: "")

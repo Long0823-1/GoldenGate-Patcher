@@ -331,7 +331,8 @@ def _merge_tahoe_base(new: dict, tahoe: dict, report) -> None:
 
 def _merged_boot_args(new: dict, tahoe, *, minimal, bt_on,
                       verbose, report,
-                      gpu_donor_complete=False) -> list:
+                      gpu_donor_complete=False,
+                      gpu_accelerate=False) -> list:
     if tahoe:
         # Tahoe base first, then GG-only args already present
         # (hao set, -v) in their existing order: idempotent.
@@ -367,17 +368,25 @@ def _merged_boot_args(new: dict, tahoe, *, minimal, bt_on,
         # Until then -igfxvesa keeps WindowServer on the
         # firmware framebuffer instead of crash-looping on
         # Failed to create MetalDevice (gpu_donor.py).
-        if gpu_donor_complete and "-igfxvesa" in args:
+        # Measured 2026-12-30: with the donor MTLDriver
+        # installed and -igfxvesa removed, the first GG boot
+        # kernel-panicked before launchd (no log anywhere).
+        # The driver stays installed, but acceleration is
+        # opt-in (--gpu-accelerate / GUI toggle) after a
+        # confirmed desktop; first boot is -igfxvesa safe.
+        if gpu_donor_complete and gpu_accelerate \
+                and "-igfxvesa" in args:
             args.remove("-igfxvesa")
             report.changes.append(
                 "boot-args: -igfxvesa 除去 "
-                "(TahoeドナーGPU driver完全、加速有効)")
-        if not gpu_donor_complete and "-igfxvesa" not in args:
+                "(TahoeドナーGPU driver完全、加速有効を明示指定)")
+        if not (gpu_donor_complete and gpu_accelerate) \
+                and "-igfxvesa" not in args:
             args.append("-igfxvesa")
             report.changes.append(
                 "boot-args: -igfxvesa 追加 "
-                "(TahoeドナーGPU driver未完全: Metal driver"
-                "本体が揃うまでソフトウェア描画でGUI到達)")
+                "(初回はソフトウェア描画で安全にGUI到達。"
+                "加速はデスクトップ確認後に明示指定)")
         if verbose and "-v" not in args:
             args.append("-v")
             report.changes.append(
@@ -465,7 +474,8 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
                        verbose: bool = True,
                        wifi_alt: str = "none",
                        eric_bt: bool = False,
-                       gpu_donor_complete: bool = False):
+                       gpu_donor_complete: bool = False,
+                       gpu_accelerate: bool = False):
     """Return (new_config, report). Input is not mutated.
 
     With tahoe_config, Tahoe's identity/quirks/DeviceProperties/
@@ -589,7 +599,8 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
                 "Kernel.Patch除去: NX/AHCI printf抑制")
     args = _merged_boot_args(new, tahoe_config, minimal=minimal,
                              bt_on=bt_on, verbose=verbose,
-                             report=report, gpu_donor_complete=gpu_donor_complete)
+                             report=report, gpu_donor_complete=gpu_donor_complete,
+                             gpu_accelerate=gpu_accelerate)
     if _boot_args(new) != args:
         _set_boot_args(new, args)
         report.changes.append(
