@@ -1,1 +1,16 @@
-{"hao-patcher":{"commit":"63b057bdd84307c0dba9582d0945977cafe4d1f2","note":"New Go-based assembly layout. Container-target port is in progress; this pin is the baseline being ported to, not yet a verified-compatible release.","repo":"Long0823-1/hao-patcher","status":"tracking","url":"https://github.com/Long0823-1/hao-patcher.git"},"hao-runtime":{"commit":"d25585f7d4ad1215953fc0ee2fe9876c339e5944","note":"Matches the hao_runtime_commit recorded in the current LSM kit.","repo":"lythka/hao-runtime","status":"current","url":"https://github.com/lythka/hao-runtime.git"}}
+{
+ "hao-patcher": {
+  "commit": "632c97dc33c99557571cf1ef94618c443aba6336",
+  "note": "Container-target mode merged (PR #1) + hao-assemble container flags. Kit built and CheckKit-verified on IdeaPad 320 2026-12-30; assembly/boot unverified.",
+  "repo": "Long0823-1/hao-patcher",
+  "status": "current",
+  "url": "https://github.com/Long0823-1/hao-patcher.git"
+ },
+ "hao-runtime": {
+  "commit": "d25585f7d4ad1215953fc0ee2fe9876c339e5944",
+  "note": "Matches the hao_runtime_commit recorded in the current LSM kit.",
+  "repo": "lythka/hao-runtime",
+  "status": "current",
+  "url": "https://github.com/lythka/hao-runtime.git"
+ }
+}
