@@ -64,6 +64,7 @@ import inspect
 import json
 import os
 import plistlib
+import pwd
 import shlex
 import subprocess
 import sys
@@ -364,8 +365,29 @@ def emit(stage: str, status: str, detail: str = "") -> None:
     print(f"STAGE {stage} {status} {detail}".rstrip(), flush=True)
 
 
+def sudo_env_for(original_user: str) -> dict[str, str]:
+    """SUDO_USER/SUDO_UID naming the user who authorized elevation.
+
+    hao-assemble's kit ownership check (plan/kit/files) accepts
+    user-owned kit paths under root only when SUDO_UID matches the
+    owner -- the shape a real `sudo` invocation provides. The GUI's
+    osascript administrator elevation sets neither variable, so the
+    assemble stage died with "/Users/<user> belongs to another
+    user" (measured 2026-12-30). Carry the identity explicitly;
+    unknown users yield no override (fail-closed in hao-assemble).
+    """
+    if not original_user:
+        return {}
+    try:
+        uid = pwd.getpwnam(original_user).pw_uid
+    except KeyError:
+        return {}
+    return {"SUDO_USER": original_user, "SUDO_UID": str(uid)}
+
+
 def default_runner(cmd: list[str], as_user: str = "",
-                   log_path: Path | None = None) -> int:
+                   log_path: Path | None = None,
+                   env: dict[str, str] | None = None) -> int:
     if as_user:
         # sudo strips the environment: carry PYTHONPATH (the
         # GUI-bundled core location) explicitly or the dropped
@@ -377,15 +399,17 @@ def default_runner(cmd: list[str], as_user: str = "",
             prefix += ["env", f"PYTHONPATH={pythonpath}"]
         cmd = prefix + cmd
     print("   $ " + shlex.join(cmd), flush=True)
+    run_env = {**os.environ, **env} if env else None
     if log_path is None:
-        return subprocess.run(cmd).returncode
+        return subprocess.run(cmd, env=run_env).returncode
     # Tee to the stage log so a GUI run leaves the same record the
     # manual sudo-assemble.sh run did.
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a") as log:
         log.write("$ " + shlex.join(cmd) + "\n")
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True)
+                                stderr=subprocess.STDOUT, text=True,
+                                env=run_env)
         assert proc.stdout is not None
         for line in proc.stdout:
             print(line, end="", flush=True)
@@ -797,12 +821,21 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
             # to the original user; only privileged stages stay root.
             as_user = original_user if (is_root
                                         and not stage.privileged) else ""
-            if stage.name == "assemble" and \
-                    "log_path" in inspect.signature(runner).parameters:
-                rc = runner(cmd, as_user=as_user,
-                            log_path=work / "logs" / "assemble.log")
-            else:
-                rc = runner(cmd, as_user=as_user)
+            # Privileged stages run as root over user-owned trees;
+            # name the authorizing user the way sudo would, or
+            # hao-assemble's ownership check refuses the kit.
+            env = sudo_env_for(
+                original_user
+                or os.environ.get("GG_ORIGINAL_USER", "")
+                or os.environ.get("SUDO_USER", "")) \
+                if is_root and stage.privileged else {}
+            kwargs: dict = {"as_user": as_user}
+            params = inspect.signature(runner).parameters
+            if env and "env" in params:
+                kwargs["env"] = env
+            if stage.name == "assemble" and "log_path" in params:
+                kwargs["log_path"] = work / "logs" / "assemble.log"
+            rc = runner(cmd, **kwargs)
             if rc != 0:
                 break
         if rc != 0:
@@ -893,7 +926,14 @@ def elevation_command(argv: list[str], original_user: str) -> list[str]:
     never sees or stores it.
     """
     pythonpath = os.environ.get("PYTHONPATH", "")
+    # osascript elevation is not sudo: it sets no SUDO_USER/SUDO_UID,
+    # which hao-assemble's kit ownership check needs (see
+    # sudo_env_for). Provide them for the whole elevated run.
+    sudo_env = "".join(
+        f"{key}={shlex.quote(value)} "
+        for key, value in sudo_env_for(original_user).items())
     inner = "GG_ORIGINAL_USER=" + shlex.quote(original_user) + " " \
+        + sudo_env \
         + (f"PYTHONPATH={shlex.quote(pythonpath)} "
            if pythonpath else "") \
         + shlex.join(argv)

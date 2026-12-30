@@ -511,8 +511,8 @@ class AssembleRunTest(unittest.TestCase):
             (work / "backup" / "esp-backup.tar").write_bytes(b"x")
             calls = []
 
-            def runner(cmd, as_user="", log_path=None):
-                calls.append((cmd, log_path))
+            def runner(cmd, as_user="", log_path=None, env=None):
+                calls.append((cmd, log_path, env))
                 if "build-assemble" in cmd:
                     # The real stage builds the pinned binary and
                     # writes its provenance; simulate both.
@@ -528,22 +528,32 @@ class AssembleRunTest(unittest.TestCase):
                                 b"pinned-binary").hexdigest()}))
                 return 0
 
+            import getpass
+            import os
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 rc = pipeline.run_pipeline(
                     opts(), work, execute=True,
                     confirm_container="disk1", runner=runner,
-                    is_root=True, original_user="alice",
+                    is_root=True, original_user=getpass.getuser(),
                     assemble_checker=lambda o: ("disk3", ""),
                     # ESP/OC-GoldenGate gate is covered by
                     # GoldenGateOCGateTest; no ESP exists here.
                     gate_checker=lambda o, w: "")
             self.assertEqual(rc, 0)
-            assemble = [c for c, _ in calls
+            assemble = [c for c, _, _ in calls
                         if "hao-assemble" in c[0]][0]
             self.assertIn("disk3", assemble)
             self.assertNotIn("disk1", assemble)
-            log_paths = [p for _, p in calls if p is not None]
+            # Root assemble over a user-owned kit needs SUDO_UID
+            # naming the authorizing user (hao ownership check).
+            assemble_env = [e for c, _, e in calls
+                            if "hao-assemble" in c[0]][0]
+            self.assertEqual(assemble_env["SUDO_UID"],
+                             str(os.getuid()))
+            self.assertEqual(assemble_env["SUDO_USER"],
+                             getpass.getuser())
+            log_paths = [p for _, p, _ in calls if p is not None]
             self.assertEqual(log_paths,
                              [work / "logs" / "assemble.log"])
             self.assertIn("OK: Golden Gate assembled into disk3",
@@ -563,6 +573,23 @@ class ElevationTest(unittest.TestCase):
         self.assertIn("GG_ORIGINAL_USER=alice", cmd[2])
         self.assertNotIn("password", cmd[2].lower()
                          .replace("administrator privileges", ""))
+
+    def test_elevation_carries_sudo_identity(self):
+        # osascript elevation sets no SUDO_UID; hao-assemble's kit
+        # ownership check then refuses user-owned paths under root
+        # ("/Users/<user> belongs to another user", 2026-12-30).
+        import getpass
+        import os
+        user = getpass.getuser()
+        cmd = pipeline.elevation_command(
+            ["python3", "-m", "ggpatcher", "recreate", "run"], user)
+        self.assertIn(f"SUDO_USER={user}", cmd[2])
+        self.assertIn(f"SUDO_UID={os.getuid()}", cmd[2])
+
+    def test_sudo_env_unknown_user_is_empty(self):
+        self.assertEqual(
+            pipeline.sudo_env_for("gg-no-such-user-xyz"), {})
+        self.assertEqual(pipeline.sudo_env_for(""), {})
 
 
 class StageKitDeclarationsTest(unittest.TestCase):
