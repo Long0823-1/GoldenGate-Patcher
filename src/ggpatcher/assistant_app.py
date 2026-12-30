@@ -68,9 +68,7 @@ def find_assistant_app(explicit: str = "",
             break
     candidates += [pkg.parents[2] / "dist" / APP_NAME,
                    pkg.parents[1] / "dist" / APP_NAME]
-    if cwd:
-        candidates.append(Path(cwd) / "dist" / APP_NAME)
-    candidates.append(Path.cwd() / "dist" / APP_NAME)
+    candidates.append(Path(cwd or Path.cwd()) / "dist" / APP_NAME)
     for candidate in candidates:
         if is_assistant_app(candidate):
             return candidate
