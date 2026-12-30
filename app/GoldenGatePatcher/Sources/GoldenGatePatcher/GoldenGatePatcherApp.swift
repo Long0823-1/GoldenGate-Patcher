@@ -246,7 +246,7 @@ struct ContentView: View {
                  + "ものは消しません）。verboseは上のトグルで切替"
                  + "できます（起動確認後にOFFにして再適用）。"
                  + "Tahoe構成の流用は標準生成に含まれるため、別途の"
-                 + "取り込み適用は不要です。"
+                 + "取り込み適用は不要です。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 TextField("EFIフォルダ", text: $efiDir)
