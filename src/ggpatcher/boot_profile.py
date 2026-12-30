@@ -166,6 +166,12 @@ TAHOE_MAX_KERNEL = "25.99.99"
 # Bluetooth (Eric-BlueToolFixup install notes). Kept disabled.
 CONFLICT_KEXTS = {"IntelBTPatcher.kext"}
 
+# Never on the Golden Gate side, by default (user decision
+# 2026-12-30): VPXFixup is a Tahoe Apple Music DRM fix for the
+# KBL iGPU; GG has no such path and it must not be copied or
+# enabled there even when Tahoe enables it.
+EXCLUDED_KEXTS = {"VPXFixup.kext"}
+
 # NVRAM pair BlueToolFixup needs for Intel Bluetooth, in
 # Add+Delete so every GG boot clears a dongle-failed flag a
 # previous GG boot set (see module docstring).
@@ -178,7 +184,7 @@ BT_NVRAM_VARS = {
 # arrival; they are re-enabled to match Tahoe.
 NONESSENTIAL_KEXTS = {
     "AppleALC.kext", "BrightnessKeys.kext",
-    "VPXFixup.kext", "YogaSMC.kext",
+    "YogaSMC.kext",
     "SMCLightSensor.kext", "SMCSuperIO.kext", "SMCProcessor.kext",
 }
 
@@ -501,6 +507,9 @@ def apply_boot_profile(config: dict, tahoe_config: dict = None, *,
                     report.changes.append(
                         f"kext MaxKernel={TAHOE_MAX_KERNEL}: "
                         f"{bundle} ({kind})")
+            elif base in EXCLUDED_KEXTS:
+                want = False
+                kind = "GG側には入れない (既定除外)"
             elif base in CONFLICT_KEXTS:
                 want = False
                 kind = "BlueToolFixupと競合 (併用禁止)"

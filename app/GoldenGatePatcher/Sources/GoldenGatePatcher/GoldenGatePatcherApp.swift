@@ -203,7 +203,7 @@ struct ContentView: View {
             + "bluetoothd/searchpartyd/mds\(services)、"
             + "代替Wi-Fi kext(\(wifiAlt))、"
             + "Eric BlueToolFixup\(ericBt ? "あり" : "なし")、"
-            + "printf洪水抑制、Tahoe限定BT/Wi-Fi kextをDarwin25へ限定、skip-hello復元(ユーザ未作成時)、"
+            + "printf洪水抑制、VPXFixupはGG側へ入れない(既定除外)、Tahoe限定BT/Wi-Fi kextをDarwin25へ限定、skip-hello復元(ユーザ未作成時)、"
             + "Spotlight索引リセットを適用します。"
             + "適用前にESP全体をバックアップします。"
     }

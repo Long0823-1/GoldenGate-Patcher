@@ -173,6 +173,11 @@ AICPM_BUNDLES = (
     "AppleIntelCPUPowerManagementClient.kext",
 )
 
+# Never copied to / enabled on the Golden Gate side, by default
+# (user decision 2026-12-30): VPXFixup is Tahoe's Apple Music
+# DRM fix; GG does not get it even when Tahoe enables it.
+GG_EXCLUDED_BUNDLES = ("VPXFixup.kext",)
+
 # Intel iGPU properties per family. AAPL,ig-platform-id values follow
 # OpCore-Simplify's Scripts/config_prodigy.py (laptop defaults):
 #   Kaby Lake laptop 00001B59, UHD 620 (5917) 00001659
@@ -1476,6 +1481,14 @@ def make_golden_gate_config(tahoe_config: dict,
     """
     config, report = merge_config(tahoe_config, gpu_family, gpu_device_id,
                                   kexts=kexts, min_kernel="")
+    for entry in config.get("Kernel", {}).get("Add", []):
+        if not isinstance(entry, dict):
+            continue
+        bundle = str(entry.get("BundlePath", ""))
+        if any(bundle.endswith(a) for a in GG_EXCLUDED_BUNDLES) \
+                and entry.get("Enabled", True):
+            entry["Enabled"] = False
+            report.disabled_kexts.append(bundle)
     config, _ = remove_chainload_entry(config)
     config, _picker = apply_picker_config(
         config, GG_INSTANCE_ID, clear_entries=True,
@@ -1634,8 +1647,9 @@ def slim_oc_files(oc_dir: Path, config: dict) -> list[Path]:
     for bundle in _enabled_paths(config.get("Kernel", {}).get("Add"),
                                  "BundlePath"):
         top = bundle.split("/")[0]
-        if any(top.endswith(a) for a in AICPM_BUNDLES):
-            continue  # disabled for Golden Gate; do not copy
+        if any(top.endswith(a) for a in
+               AICPM_BUNDLES + GG_EXCLUDED_BUNDLES):
+            continue  # disabled/excluded for GG; do not copy
         wanted.append(f"Kexts/{top}")
     return [Path(w) for w in dict.fromkeys(wanted)
             if (oc_dir / w).exists()]

@@ -126,3 +126,35 @@ class BootProfileDonorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VpxFixupExcludedTest(unittest.TestCase):
+    def test_boot_profile_disables_vpxfixup_by_default(self):
+        cfg = _config()
+        cfg["Kernel"]["Add"].append(
+            {"BundlePath": "VPXFixup.kext", "Enabled": True})
+        new, _ = bp.apply_boot_profile(cfg)
+        en = {e["BundlePath"]: e["Enabled"]
+              for e in new["Kernel"]["Add"]}
+        self.assertFalse(en["VPXFixup.kext"])
+
+    def test_gg_config_and_slim_exclude_vpxfixup(self):
+        from ggpatcher import esp
+        tahoe = {"Kernel": {"Add": [
+            {"BundlePath": "VPXFixup.kext", "Enabled": True},
+            {"BundlePath": "Lilu.kext", "Enabled": True}]}}
+        config, report = esp.make_golden_gate_config(tahoe)
+        en = {e["BundlePath"]: e["Enabled"]
+              for e in config["Kernel"]["Add"]}
+        self.assertFalse(en["VPXFixup.kext"])
+        self.assertIn("VPXFixup.kext", report.disabled_kexts)
+        with tempfile.TemporaryDirectory() as td:
+            oc = Path(td)
+            for bundle in ("VPXFixup.kext", "Lilu.kext"):
+                (oc / "Kexts" / bundle).mkdir(parents=True)
+                (oc / "Kexts" / bundle / "x").write_bytes(b"x")
+            (oc / "OpenCore.efi").write_bytes(b"x")
+            files = [str(f) for f in
+                     esp.slim_oc_files(oc, tahoe)]
+            self.assertNotIn("Kexts/VPXFixup.kext", files)
+            self.assertIn("Kexts/Lilu.kext", files)
