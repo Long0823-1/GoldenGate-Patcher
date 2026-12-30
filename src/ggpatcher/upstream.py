@@ -8,6 +8,7 @@ after tests pass and the kit is rebuilt -- nothing auto-updates.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import urllib.error
@@ -36,22 +37,89 @@ def _short(commit: str) -> str:
     return commit[:12]
 
 
+def declarations_path(kit: Path) -> Path:
+    """Sidecar holding GoldenGate-Patcher declarations for a staged kit.
+
+    A staged kit is immutable: hao-assemble verifies every file against
+    kit-files.jsonl, so writing capabilities/pins into kit.json after
+    staging breaks assembly ("the contents differ from the list made
+    when the kit was staged", seen on real hardware 2026-12-30).
+    Declarations therefore live OUTSIDE the kit directory, next to it.
+    """
+    return kit.parent / (kit.name + ".ggpatcher.json")
+
+
+def load_declarations(kit: Path) -> dict:
+    """Merged declarations: kit.json (if recorded at staging) + sidecar."""
+    data: dict = {}
+    for path in (kit / "kit.json", declarations_path(kit)):
+        try:
+            loaded = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(loaded, dict):
+            caps = loaded.get("capabilities")
+            if isinstance(caps, dict):
+                data.setdefault("capabilities", {}).update(caps)
+            for key in ("hao_runtime_commit", "hao_patcher_commit"):
+                value = loaded.get(key) or \
+                    loaded.get("upstream", {}).get(key)
+                if value:
+                    data[key] = str(value)
+    return data
+
+
+def kit_manifest_problems(kit: Path) -> list[str]:
+    """Detect a kit.json edited after staging (kit-files.jsonl mismatch).
+
+    hao-assemble re-hashes the whole kit; catching the common case
+    (kit.json rewritten to add declarations) here fails fast with a
+    clear reason instead of after minutes of hashing.
+    """
+    listing = kit / "kit-files.jsonl"
+    manifest = kit / "kit.json"
+    if not listing.is_file() or not manifest.is_file():
+        return []
+    recorded = None
+    try:
+        with listing.open() as fh:
+            for line in fh:
+                if '"kit.json"' not in line:
+                    continue
+                entry = json.loads(line)
+                if entry.get("path") == "kit.json":
+                    recorded = entry.get("sha256")
+                    break
+    except (OSError, ValueError):
+        return []
+    if not recorded:
+        return []
+    actual = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    if actual != recorded:
+        return ["kit.json differs from kit-files.jsonl: the kit was "
+                "edited after staging, so hao-assemble will refuse it. "
+                "Re-stage the kit (declarations belong in the sidecar "
+                f"{declarations_path(kit).name}, not in kit.json) or "
+                "regenerate kit-files.jsonl with hao's files.Record"]
+    return []
+
+
 def kit_commit_problems(kit: Path, pins: dict) -> list[str]:
     """Compare a kit manifest against the pins.
 
-    Reads kit.json; hao_runtime_commit may sit at the top level or
-    under "upstream". Missing or mismatched records are problems --
-    an unrecorded kit is treated as stale, never assumed current.
+    Reads kit.json plus the sidecar declarations file (the kit itself
+    is immutable after staging). Missing or mismatched records are
+    problems -- an unrecorded kit is treated as stale, never assumed
+    current.
     """
-    try:
-        data = json.loads((kit / "kit.json").read_text())
-    except (OSError, ValueError):
+    if not (kit / "kit.json").is_file():
         return [f"kit manifest {kit}/kit.json is missing or unreadable; "
                 "its upstream commits cannot be verified"]
+    data = load_declarations(kit)
     recorded = {}
     for name, key in (("hao-runtime", "hao_runtime_commit"),
                       ("hao-patcher", "hao_patcher_commit")):
-        value = data.get(key) or data.get("upstream", {}).get(key)
+        value = data.get(key)
         if value:
             recorded[name] = str(value)
     problems = []

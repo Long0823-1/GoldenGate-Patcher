@@ -234,5 +234,58 @@ class ElevationTest(unittest.TestCase):
                          .replace("administrator privileges", ""))
 
 
+class StageKitDeclarationsTest(unittest.TestCase):
+    """Declarations must not mutate the staged kit (2026-12-30 failure:
+    kit.json edited after staging broke kit-files.jsonl verification)."""
+
+    def _staged_kit(self, work):
+        import hashlib
+        kit = work / "kit-out"
+        kit.mkdir()
+        manifest = json.dumps({"schema": 1, "assembly": "generic",
+                               "config": {}}) + "\n"
+        (kit / "kit.json").write_text(manifest)
+        digest = hashlib.sha256(manifest.encode()).hexdigest()
+        (kit / "kit-files.jsonl").write_text(json.dumps(
+            {"path": "kit.json", "type": "file", "mode": 420,
+             "sha256": digest}) + "\n")
+        return kit
+
+    def test_stage_kit_writes_sidecar_and_leaves_kit_untouched(self):
+        from types import SimpleNamespace
+        from ggpatcher import cli, upstream
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = self._staged_kit(Path(tmp))
+            before = (kit / "kit.json").read_bytes()
+            listing = (kit / "kit-files.jsonl").read_bytes()
+            rc = cli.cmd_pipeline_stage_kit(
+                SimpleNamespace(kit=str(kit), work=tmp))
+            self.assertEqual(rc, 0)
+            self.assertEqual((kit / "kit.json").read_bytes(), before)
+            self.assertEqual((kit / "kit-files.jsonl").read_bytes(),
+                             listing)
+            self.assertTrue(upstream.declarations_path(kit).is_file())
+            self.assertTrue(cli.kit_supports_partition_target(kit))
+            self.assertEqual(
+                upstream.kit_commit_problems(kit, upstream.load_pins()),
+                [])
+            self.assertEqual(upstream.kit_manifest_problems(kit), [])
+
+    def test_edited_kit_json_is_detected_and_refused(self):
+        from types import SimpleNamespace
+        from ggpatcher import cli, upstream
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = self._staged_kit(Path(tmp))
+            data = json.loads((kit / "kit.json").read_text())
+            data["capabilities"] = {"partition_target": True}
+            (kit / "kit.json").write_text(json.dumps(data))
+            problems = upstream.kit_manifest_problems(kit)
+            self.assertEqual(len(problems), 1)
+            self.assertIn("kit-files.jsonl", problems[0])
+            rc = cli.cmd_pipeline_stage_kit(
+                SimpleNamespace(kit=str(kit), work=tmp))
+            self.assertEqual(rc, 3)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -119,7 +119,9 @@ def stage_plan(opts: Options, work: Path) -> list[Stage]:
               marker="store/artifacts/boot-kc/BootKernelExtensions.kc",
               commands=[["/bin/bash", f"{w}/sudo-kc.sh"]]),
         Stage("stage-kit", "kit staging",
-              marker="work/kit/kit.json",
+              # Sidecar declarations beside the kit; kit.json itself is
+              # immutable after staging (kit-files.jsonl verification).
+              marker="work/kit.ggpatcher.json",
               commands=[[sys.executable, "-m", "ggpatcher",
                          "pipeline", "stage-kit",
                          "--work", w, "--kit", kit]]),
@@ -427,7 +429,8 @@ def assemble_gate(opts: Options, work: Path) -> str:
         return ("kitが capabilities.partition_target を宣言して"
                 "いません。全体消去型の組立ではTahoeが消えるため"
                 "停止します。")
-    problems = upstream.kit_commit_problems(kit, upstream.load_pins())
+    problems = upstream.kit_manifest_problems(kit)
+    problems += upstream.kit_commit_problems(kit, upstream.load_pins())
     if problems:
         return "; ".join(problems)
     if not (work / "backup" / "esp-backup.tar").exists():

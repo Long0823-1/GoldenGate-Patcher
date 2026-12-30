@@ -53,10 +53,7 @@ def cmd_plan(args) -> int:
 
 
 def kit_supports_partition_target(kit: Path) -> bool:
-    try:
-        data = json.loads((kit / "kit.json").read_text())
-    except (OSError, ValueError):
-        return False
+    data = upstream.load_declarations(kit)
     return bool(data.get("capabilities", {}).get("partition_target"))
 
 
@@ -149,6 +146,7 @@ def cmd_install(args) -> int:
             "(capabilities.partition_target). The inherited assembly "
             "erases a whole disk, which would destroy Tahoe.")
     if kit is not None:
+        gate += upstream.kit_manifest_problems(kit)
         gate += upstream.kit_commit_problems(kit, upstream.load_pins())
     else:
         gate.append("no kit specified; its upstream commits cannot be "
@@ -208,7 +206,11 @@ def cmd_pipeline(args) -> int:
 
 
 def cmd_pipeline_stage_kit(args) -> int:
-    """Finalize the staged kit: declarations the safety gate checks."""
+    """Record declarations the safety gate checks, beside the kit.
+
+    The staged kit is immutable (hao-assemble verifies kit-files.jsonl),
+    so declarations go to the sidecar file, never into kit.json.
+    """
     kit = Path(args.kit)
     manifest = kit / "kit.json"
     if not manifest.exists():
@@ -216,14 +218,20 @@ def cmd_pipeline_stage_kit(args) -> int:
               "stage-kit本体 (hao-patcher plan/kit) の出力が"
               "必要です。", file=sys.stderr)
         return 3
-    data = json.loads(manifest.read_text())
-    data.setdefault("capabilities", {})["partition_target"] = True
+    problems = upstream.kit_manifest_problems(kit)
+    if problems:
+        for reason in problems:
+            print(f"REFUSED: {reason}", file=sys.stderr)
+        return 3
     pins = upstream.load_pins()
+    data = {"capabilities": {"partition_target": True}}
     for name in ("hao-patcher", "hao-runtime"):
         key = name.replace("-", "_") + "_commit"
-        data.setdefault(key, pins.get(name, {}).get("commit", ""))
-    manifest.write_text(json.dumps(data, indent=1, ensure_ascii=False))
-    print(f"kit declarations written: {manifest}")
+        data[key] = pins.get(name, {}).get("commit", "")
+    sidecar = upstream.declarations_path(kit)
+    sidecar.write_text(json.dumps(data, indent=1, ensure_ascii=False)
+                       + "\n")
+    print(f"kit declarations written: {sidecar} (kit.json untouched)")
     return 0
 
 
