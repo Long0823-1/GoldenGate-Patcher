@@ -135,7 +135,12 @@ class RunTest(unittest.TestCase):
                                    confirm_container="disk1",
                                    runner=self.runner, is_root=False)
         self.assertEqual(rc, 0)
-        self.assertEqual(self.calls, [])
+        # Markerless stages re-prove every run (preflight,
+        # build-assemble provenance); everything else is skipped.
+        self.assertEqual(
+            [c[0][2] if c[0][1] == "-m" else c[0][1]
+             for c, _ in self.calls],
+            ["preflight", "pipeline"])
 
     def test_failed_stage_stops_and_records(self):
         def failing(cmd, as_user=""):
