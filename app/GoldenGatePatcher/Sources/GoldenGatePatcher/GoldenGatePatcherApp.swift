@@ -150,6 +150,25 @@ struct ContentView: View {
             + "通った場合のみ行われます。"
     }
 
+    private var recreateConfirmMessage: String {
+        let verbose = options.verboseBoot ? "ON" : "OFF"
+        let assistant = options.bundleAssistantApp ? "ON" : "OFF"
+        let parts = [
+            "警告: Golden Gateコンテナ \(options.container) "
+                + "を削除します。Golden Gate側のデータは消えます。",
+            "「\(options.partitionName)」\(recreateSizeGiB)GB "
+                + "として再作成し、既存kitで再組立します"
+                + "（ピッカー絞り込み・初回verbose \(verbose)"
+                + "・ESP空き自動確保・アシスタントApp同梱 "
+                + "\(assistant)）。",
+            "対象は実行直前に名前・store・起動中コンテナで再特定"
+                + "され、一致しなければ停止します。Tahoeは消えません。"
+                + "ESPは削除前にバックアップします。"
+                + "管理者パスワードは開始時に1回だけ求められます。",
+        ]
+        return parts.joined(separator: "\n")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("GoldenGate Patcher").font(.title2).bold()
@@ -426,19 +445,7 @@ struct ContentView: View {
             }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("警告: Golden Gateコンテナ \(options.container) "
-                 + "を削除します。Golden Gate側のデータは消えます。\n"
-                 + "「\(options.partitionName)」\(recreateSizeGiB)GB "
-                 + "として再作成し、既存kitで再組立します"
-                 + "（ピッカー絞り込み・初回verbose "
-                 + (options.verboseBoot ? "ON" : "OFF")
-                 + "・ESP空き自動確保・アシスタントApp同梱 "
-                 + (options.bundleAssistantApp ? "ON" : "OFF")
-                 + "）。\n対象は実行直前に名前・store・起動中"
-                 + "コンテナで再特定され、一致しなければ停止します。"
-                 + "Tahoeは消えません。ESPは削除前にバックアップ"
-                 + "します。管理者パスワードは開始時に1回だけ"
-                 + "求められます。")
+            Text(recreateConfirmMessage)
         }
         .confirmationDialog(
             "GG側OCを生成/更新しますか？",
