@@ -34,8 +34,10 @@ and the ESP is backed up before assembly.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
+import plistlib
 import shlex
 import subprocess
 import sys
@@ -43,7 +45,13 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .container import validate_container
 from .options import Options
+from .plan import GIB
+
+# Assembly writes a full System/Data pair; refuse a target whose free
+# space could not hold it even if the container ceiling looks right.
+MIN_ASSEMBLE_FREE_GIB = 40
 
 STATE_NAME = "pipeline-state.json"
 
@@ -165,18 +173,138 @@ def emit(stage: str, status: str, detail: str = "") -> None:
     print(f"STAGE {stage} {status} {detail}".rstrip(), flush=True)
 
 
-def default_runner(cmd: list[str], as_user: str = "") -> int:
+def default_runner(cmd: list[str], as_user: str = "",
+                   log_path: Path | None = None) -> int:
     if as_user:
         cmd = ["sudo", "-u", as_user, "-H"] + cmd
     print("   $ " + shlex.join(cmd), flush=True)
-    return subprocess.run(cmd).returncode
+    if log_path is None:
+        return subprocess.run(cmd).returncode
+    # Tee to the stage log so a GUI run leaves the same record the
+    # manual sudo-assemble.sh run did.
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a") as log:
+        log.write("$ " + shlex.join(cmd) + "\n")
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+            log.write(line)
+        return proc.wait()
+
+
+def identify_assemble_target(apfs_list: dict, running_container: str,
+                             partition_name: str,
+                             size_gib: int) -> tuple[str, str]:
+    """Re-identify the target container by store/size/placeholder.
+
+    Container numbers swap across reboots (observed on the IdeaPad:
+    Tahoe and Golden Gate traded disk1/disk2), so the number the user
+    confirmed earlier is not trusted at assembly time. The target is
+    the one container that is not Tahoe's, holds only the placeholder
+    volume, and is at least the planned size. Anything ambiguous or
+    missing is a refusal, never a guess.
+    """
+    candidates = []
+    for container in apfs_list.get("Containers", []) or []:
+        ref = container.get("ContainerReference", "")
+        if not ref or ref == running_container:
+            continue
+        volumes = container.get("Volumes", []) or []
+        placeholder = [v for v in volumes
+                       if v.get("Name") == partition_name
+                       and not (v.get("Roles") or [])]
+        if len(volumes) != 1 or len(placeholder) != 1:
+            continue
+        size = int(container.get("CapacityCeiling") or 0)
+        if size and size < int(size_gib * GIB * 0.95):
+            continue
+        candidates.append((ref, container))
+    if not candidates:
+        return "", ("対象コンテナを再特定できません "
+                    f"(placeholder {partition_name!r}、{size_gib}GiB以上、"
+                    "起動中コンテナ以外)。組立を停止します。")
+    if len(candidates) > 1:
+        names = ", ".join(ref for ref, _ in candidates)
+        return "", (f"対象コンテナ候補が複数あります ({names})。"
+                    "推測しないため組立を停止します。")
+    ref, container = candidates[0]
+    free = container.get("CapacityFree")
+    if free is not None and int(free) < MIN_ASSEMBLE_FREE_GIB * GIB:
+        return "", (f"対象コンテナ {ref} の空きが"
+                    f"{int(free) // GIB}GiBしかありません "
+                    f"({MIN_ASSEMBLE_FREE_GIB}GiB以上必要)。"
+                    "組立を停止します。")
+    return ref, ""
+
+
+def validate_esp_info(info: dict, esp_device: str) -> str:
+    """The ESP argument must really be an EFI/FAT partition."""
+    content = str(info.get("Content", ""))
+    fs_type = str(info.get("FilesystemType", ""))
+    volume = str(info.get("VolumeName", ""))
+    if content == "EFI" or (fs_type == "msdos" and volume == "EFI"):
+        return ""
+    return (f"ESP {esp_device} がEFIパーティションに見えません "
+            f"(Content={content!r}, FilesystemType={fs_type!r}, "
+            f"VolumeName={volume!r})。組立を停止します。")
+
+
+def _diskutil_plist(args: list[str]) -> dict:
+    proc = subprocess.run(["diskutil"] + args, capture_output=True)
+    if proc.returncode != 0:
+        raise OSError(f"diskutil {' '.join(args)} failed "
+                      f"(rc={proc.returncode})")
+    return plistlib.loads(proc.stdout)
+
+
+def assemble_preflight(opts: Options,
+                       plist_reader=_diskutil_plist) -> tuple[str, str]:
+    """Re-check the assembly target immediately before writing.
+
+    Equivalent to the manual sudo-assemble.sh guards: re-identify by
+    store/size, refuse Tahoe's own container, verify the ESP, and
+    check free space. Returns (container, "") or ("", refusal).
+    """
+    try:
+        apfs_list = plist_reader(["apfs", "list", "-plist"])
+        root_info = plist_reader(["info", "-plist", "/"])
+        esp_info = plist_reader(["info", "-plist", opts.esp_device])
+    except (OSError, ValueError) as exc:
+        return "", f"diskutilで対象を確認できません ({exc})。組立を停止します。"
+    running = (root_info.get("APFSContainerReference")
+               or root_info.get("ContainerReference") or "")
+    if not running:
+        return "", ("起動中コンテナを特定できません。"
+                    "Tahoeを誤って対象にしないため組立を停止します。")
+    container, error = identify_assemble_target(
+        apfs_list, running, opts.partition_name, opts.size_gib)
+    if error:
+        return "", error
+    if container == running:
+        return "", "対象が起動中Tahoeコンテナです。即停止します。"
+    target = validate_container(apfs_list, container, running,
+                                placeholder_names=(opts.partition_name,))
+    if not target.ok:
+        return "", "; ".join(target.refusals)
+    esp_error = validate_esp_info(esp_info, opts.esp_device)
+    if esp_error:
+        return "", esp_error
+    # ESP must live on the same whole disk as the target store.
+    esp_disk = opts.esp_device.rsplit("s", 1)[0]
+    if target.whole_disk and esp_disk != target.whole_disk:
+        return "", (f"ESP {opts.esp_device} と対象store {target.store} "
+                    "が別ディスクです。組立を停止します。")
+    return container, ""
 
 
 def run_pipeline(opts: Options, work: Path, execute: bool,
                  confirm_container: str = "",
                  runner=default_runner,
                  is_root: bool | None = None,
-                 original_user: str = "") -> int:
+                 original_user: str = "",
+                 assemble_checker=assemble_preflight) -> int:
     """Run (or dry-run) the pipeline. Returns a process exit code."""
     if is_root is None:
         is_root = hasattr(os, "geteuid") and os.geteuid() == 0
@@ -230,6 +358,28 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
                 emit(stage.name, "failed", gate)
                 state.set(stage.name, "failed", gate)
                 return 3
+            # Re-identify the target by store/size/placeholder right
+            # before writing; container numbers swap across reboots.
+            container, error = assemble_checker(opts)
+            if error:
+                emit(stage.name, "failed", error)
+                state.set(stage.name, "failed", error)
+                return 3
+            if container != opts.container:
+                print(f"対象コンテナを再特定しました: "
+                      f"{opts.container} -> {container} "
+                      "(store/サイズ/placeholderで一致)", flush=True)
+                opts.container = container
+                stage = Stage(
+                    stage.name, stage.title, privileged=True,
+                    marker=stage.marker,
+                    commands=[[f"{work}/hao-assemble",
+                               "-volgroup", f"{work}/work/volgroup",
+                               "-container", container,
+                               "-confirm-container", container,
+                               "-esp", opts.esp_device,
+                               opts.kit or f"{work}/work/kit",
+                               f"{work}/work/local"]])
         emit(stage.name, "running", stage.title)
         state.set(stage.name, "running")
         rc = 0
@@ -238,7 +388,12 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
             # to the original user; only privileged stages stay root.
             as_user = original_user if (is_root
                                         and not stage.privileged) else ""
-            rc = runner(cmd, as_user=as_user)
+            if stage.name == "assemble" and \
+                    "log_path" in inspect.signature(runner).parameters:
+                rc = runner(cmd, as_user=as_user,
+                            log_path=work / "logs" / "assemble.log")
+            else:
+                rc = runner(cmd, as_user=as_user)
             if rc != 0:
                 break
         if rc != 0:
@@ -249,6 +404,15 @@ def run_pipeline(opts: Options, work: Path, execute: bool,
             return rc if rc > 0 else 1
         state.set(stage.name, "done")
         emit(stage.name, "done", stage.title)
+        if stage.name == "assemble":
+            marker = work / stage.marker
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(f"{opts.container}\n")
+            print(f"OK: Golden Gate assembled into {opts.container}",
+                  flush=True)
+            print("再起動して、OpenCoreピッカーで「Golden Gate」を"
+                  "選択してください。Tahoeはそのまま残っています。",
+                  flush=True)
     emit("pipeline", "done", "全工程完了。再起動してOpenCoreで"
                               "Golden Gateを選択してください。")
     return 0

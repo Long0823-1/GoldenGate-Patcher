@@ -118,6 +118,111 @@ class RunTest(unittest.TestCase):
         self.assertEqual(state.get("fetch-inputs"), {})
 
 
+def apfs_fixture(target="disk1", running="disk2", free_gib=79):
+    gib = 1024 ** 3
+    return {"Containers": [
+        {"ContainerReference": running,
+         "CapacityCeiling": 156 * gib, "CapacityFree": 100 * gib,
+         "PhysicalStores": [{"DeviceIdentifier": "disk0s4"}],
+         "Volumes": [{"Name": "macOS", "Roles": ["System"]},
+                     {"Name": "macOS - Data", "Roles": ["Data"]}]},
+        {"ContainerReference": target,
+         "CapacityCeiling": 80 * gib, "CapacityFree": free_gib * gib,
+         "PhysicalStores": [{"DeviceIdentifier": "disk0s5"}],
+         "Volumes": [{"Name": "Golden Gate", "Roles": []}]},
+    ]}
+
+
+class AssemblePreflightTest(unittest.TestCase):
+    def test_reidentify_by_placeholder_and_size(self):
+        container, error = pipeline.identify_assemble_target(
+            apfs_fixture(), "disk2", "Golden Gate", 80)
+        self.assertEqual((container, error), ("disk1", ""))
+
+    def test_running_container_never_candidate(self):
+        fixture = apfs_fixture()
+        fixture["Containers"][1]["Volumes"] = [
+            {"Name": "Golden Gate", "Roles": ["System"]}]
+        container, error = pipeline.identify_assemble_target(
+            fixture, "disk2", "Golden Gate", 80)
+        self.assertEqual(container, "")
+        self.assertIn("再特定できません", error)
+
+    def test_free_space_guard(self):
+        container, error = pipeline.identify_assemble_target(
+            apfs_fixture(free_gib=10), "disk2", "Golden Gate", 80)
+        self.assertEqual(container, "")
+        self.assertIn("空き", error)
+
+    def test_esp_must_be_efi(self):
+        self.assertEqual(pipeline.validate_esp_info(
+            {"Content": "EFI", "FilesystemType": "msdos",
+             "VolumeName": "EFI"}, "disk0s2"), "")
+        self.assertIn("EFIパーティションに見えません",
+                      pipeline.validate_esp_info(
+                          {"Content": "Apple_APFS",
+                           "FilesystemType": "apfs",
+                           "VolumeName": "macOS"}, "disk0s2"))
+
+    def test_preflight_full(self):
+        def reader(args):
+            if args[:2] == ["apfs", "list"]:
+                return apfs_fixture()
+            if args[-1] == "/":
+                return {"APFSContainerReference": "disk2"}
+            return {"Content": "EFI", "FilesystemType": "msdos",
+                    "VolumeName": "EFI"}
+        container, error = pipeline.assemble_preflight(
+            opts(), plist_reader=reader)
+        self.assertEqual((container, error), ("disk1", ""))
+
+
+class AssembleRunTest(unittest.TestCase):
+    def test_assemble_reidentified_logged_and_ok(self):
+        import contextlib
+        import io
+        from ggpatcher import upstream
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            kit = work / "work" / "kit"
+            kit.mkdir(parents=True)
+            pins = upstream.load_pins()
+            (kit / "kit.json").write_text(json.dumps({
+                "capabilities": {"partition_target": True},
+                "hao_runtime_commit":
+                    pins["hao-runtime"]["commit"],
+                "hao_patcher_commit":
+                    pins["hao-patcher"]["commit"]}))
+            (work / "backup").mkdir()
+            (work / "backup" / "esp-backup.tar").write_bytes(b"x")
+            calls = []
+
+            def runner(cmd, as_user="", log_path=None):
+                calls.append((cmd, log_path))
+                return 0
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = pipeline.run_pipeline(
+                    opts(), work, execute=True,
+                    confirm_container="disk1", runner=runner,
+                    is_root=True, original_user="alice",
+                    assemble_checker=lambda o: ("disk3", ""))
+            self.assertEqual(rc, 0)
+            assemble = [c for c, _ in calls
+                        if "hao-assemble" in c[0]][0]
+            self.assertIn("disk3", assemble)
+            self.assertNotIn("disk1", assemble)
+            log_paths = [p for _, p in calls if p is not None]
+            self.assertEqual(log_paths,
+                             [work / "logs" / "assemble.log"])
+            self.assertIn("OK: Golden Gate assembled into disk3",
+                          out.getvalue())
+            self.assertIn("OpenCoreピッカー", out.getvalue())
+            self.assertTrue((work / "work" / "assemble-complete")
+                            .exists())
+
+
 class ElevationTest(unittest.TestCase):
     def test_one_shot_admin_dialog_no_password_handling(self):
         cmd = pipeline.elevation_command(

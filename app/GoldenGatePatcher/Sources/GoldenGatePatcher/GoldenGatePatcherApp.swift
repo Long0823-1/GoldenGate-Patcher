@@ -72,6 +72,7 @@ struct ContentView: View {
     @State private var pickingESPDir = false
     @State private var pickingBaseSystem = false
     @State private var stageStates: [String: String] = [:]
+    @State private var completion = ""
 
     /// Pipeline stages in order; mirrors ggpatcher.pipeline.
     private let pipelineStages = [
@@ -207,6 +208,12 @@ struct ContentView: View {
                 }
             }
 
+            if !completion.isEmpty {
+                Text(completion)
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             ScrollView {
                 Text(output).font(.system(.body, design: .monospaced))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -274,6 +281,11 @@ struct ContentView: View {
             let parts = line.split(separator: " ")
             if parts.count >= 3, parts[0] == "STAGE" {
                 stageStates[String(parts[1])] = String(parts[2])
+            }
+            if line.hasPrefix("OK: Golden Gate assembled into") {
+                completion = String(line)
+                    + "\n再起動して、OpenCoreピッカーで"
+                    + "「Golden Gate」を選択してください。"
             }
         }
     }
