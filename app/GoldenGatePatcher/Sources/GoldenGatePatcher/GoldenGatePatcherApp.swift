@@ -92,6 +92,7 @@ struct Detection: Decodable {
         var ggDevice: String?
         var runningContainer: String?
         var ggSizeGB: Double?
+        var usbCandidates: [String]?
 
         enum CodingKeys: String, CodingKey {
             case container
@@ -107,6 +108,7 @@ struct Detection: Decodable {
             case ggDevice = "gg_device"
             case runningContainer = "running_container"
             case ggSizeGB = "gg_size_gb"
+            case usbCandidates = "usb_candidates"
         }
     }
     var values: Values
@@ -201,6 +203,7 @@ struct ContentView: View {
     @State private var confirmRecreate = false
     @State private var showMaintenance = false
     @State private var pickingKit = false
+    @State private var pickingWork = false
     @State private var pickingESPDir = false
     @State private var pickingBaseSystem = false
     @State private var stageStates: [String: String] = [:]
@@ -266,6 +269,13 @@ struct ContentView: View {
                       allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result {
                 options.kit = url.path
+            }
+        }
+        .fileImporter(isPresented: $pickingWork,
+                      allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result {
+                options.work = url.path
+                detect(force: true)
             }
         }
         .fileImporter(isPresented: $pickingESPDir,
@@ -436,20 +446,31 @@ struct ContentView: View {
                      + "曖昧なものは推測せず未選択にします。")
                     .font(.callout).foregroundStyle(.secondary)
                 if isUSB {
-                    DetectRow(label: "USBデバイス (明示選択)",
-                              value: options.usbDevice)
-                    TextField("USBデバイス (例: disk4)",
-                              text: $options.usbDevice)
-                        .textFieldStyle(.roundedBorder)
+                    // Explicit selection from detected external
+                    // disks; paths are never typed by hand.
+                    Picker("USBデバイス (消去されます)",
+                           selection: $options.usbDevice) {
+                        Text("選択してください").tag("")
+                        ForEach(detection?.values.usbCandidates
+                                ?? [], id: \.self) { device in
+                            Text(device).tag(device)
+                        }
+                    }
+                    if (detection?.values.usbCandidates ?? [])
+                        .isEmpty {
+                        Label("外部USBディスクが見つかりません。"
+                              + "接続して再検出してください。",
+                              systemImage: "externaldrive.badge.xmark")
+                            .foregroundStyle(.orange)
+                    }
                     HStack {
-                        TextField("EFIフォルダ", text: $options.espDir)
-                            .textFieldStyle(.roundedBorder)
+                        DetectRow(label: "EFIフォルダ",
+                                  value: options.espDir)
                         Button("選択…") { pickingESPDir = true }
                     }
                     HStack {
-                        TextField("BaseSystem.dmg",
-                                  text: $options.basesystem)
-                            .textFieldStyle(.roundedBorder)
+                        DetectRow(label: "BaseSystem.dmg",
+                                  value: options.basesystem)
                         Button("選択…") { pickingBaseSystem = true }
                     }
                 } else {
@@ -490,7 +511,7 @@ struct ContentView: View {
             .disabled(running)
             if !targetsReady {
                 Label("対象が未選択のため次へ進めません。"
-                      + "詳細設定で手入力するか、再検出してください。",
+                      + "接続・状態を確認して再検出してください。",
                       systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             }
@@ -499,37 +520,38 @@ struct ContentView: View {
     }
 
     private var detailSettings: some View {
-        DisclosureGroup("詳細設定 (通常は変更不要)") {
-            Form {
+        // No hand-typed paths or disk numbers anywhere: values
+        // come from auto-detection, folders from the picker.
+        DisclosureGroup("詳細 (自動検出値の確認)") {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    TextField("kitパス", text: $options.kit)
+                    DetectRow(label: "kitパス", value: options.kit)
                     Button("選択…") { pickingKit = true }
                 }
-                TextField("作業フォルダ (空=~/gg-build)",
-                          text: $options.work)
+                HStack {
+                    DetectRow(label: "作業フォルダ",
+                              value: options.work)
+                    Button("選択…") { pickingWork = true }
+                }
                 if !isUSB {
-                    TextField("パーティション名",
-                              text: $options.partitionName)
-                    TextField("対象コンテナ (例: disk1)",
-                              text: $options.container)
-                    TextField("ESPデバイス (例: disk0s2)",
-                              text: $options.espDevice)
-                    TextField("Tahoeのディスク (例: disk0)",
-                              text: $options.wholeDisk)
-                    TextField("Tahoeコンテナ (例: disk0s4)",
-                              text: $options.tahoeContainer)
-                    HStack {
-                        Text("Tahoeコンテナ容量 GiB")
-                        TextField("0=未測定",
-                                  value: $options.tahoeContainerGiB,
-                                  format: .number)
-                    }
-                    HStack {
-                        Text("Tahoe空き容量 GiB")
-                        TextField("0=未測定",
-                                  value: $options.tahoeFreeGiB,
-                                  format: .number)
-                    }
+                    DetectRow(label: "パーティション名",
+                              value: options.partitionName)
+                    DetectRow(label: "対象コンテナ",
+                              value: options.container)
+                    DetectRow(label: "ESPデバイス",
+                              value: options.espDevice)
+                    DetectRow(label: "Tahoeのディスク",
+                              value: options.wholeDisk)
+                    DetectRow(label: "Tahoeコンテナ",
+                              value: options.tahoeContainer)
+                    DetectRow(
+                        label: "Tahoeコンテナ容量",
+                        value: options.tahoeContainerGiB > 0
+                            ? "\(options.tahoeContainerGiB) GiB" : "")
+                    DetectRow(
+                        label: "Tahoe空き容量",
+                        value: options.tahoeFreeGiB > 0
+                            ? "\(options.tahoeFreeGiB) GiB" : "")
                 }
             }
             .padding(.top, 8)

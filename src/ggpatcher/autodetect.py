@@ -30,7 +30,7 @@ from .recreate import identify_recreate_target
 FIELDS = ("container", "esp_device", "kit", "work", "whole_disk",
           "tahoe_container", "tahoe_container_gib", "tahoe_free_gib",
           "efi_dir", "gg_data_dir", "gg_system_dir", "gg_device",
-          "running_container", "gg_size_gb")
+          "running_container", "gg_size_gb", "usb_candidates")
 
 
 @dataclass
@@ -180,6 +180,17 @@ def detect(apfs_list: dict, disk_list: dict, running_container: str,
             f"EFIパーティションが複数あります ({names})。"
             "推測しないためESPは自動選択しません。")
 
+    # USB candidates for explicit selection (never auto-picked:
+    # creating a USB installer erases the device).
+    usb = []
+    for disk in disk_list.get("AllDisksAndPartitions") or []:
+        if disk.get("DeviceIdentifier") == values["whole_disk"]:
+            continue
+        if disk.get("Internal") is False or \
+                str(disk.get("BusProtocol") or "") == "USB":
+            usb.append(str(disk.get("DeviceIdentifier") or ""))
+    values["usb_candidates"] = [u for u in usb if u]
+
     # GG volume mount points / System device, when a group exists.
     _tahoe_group, gg_group, _problems = find_volume_groups(
         apfs_list, running_container, partition_name)
@@ -196,14 +207,19 @@ def detect(apfs_list: dict, disk_list: dict, running_container: str,
     kits = [k for k in (kit_candidates or []) if k]
     if len(kits) == 1:
         values["kit"] = kits[0]
-    elif not kits:
-        result.notes.append(
-            "既存kitは見つかりませんでした (新規インストールでは"
-            "パイプラインが生成します)。")
-    else:
+    elif len(kits) > 1:
         result.problems.append(
             "kit候補が複数あります (" + ", ".join(kits)
             + ")。推測しないためkitは自動選択しません。")
+    elif work:
+        # No kit yet: assign the build output path; the pipeline
+        # builds the kit there automatically. Nobody types paths
+        # (user decision 2026-12-30).
+        values["kit"] = str(Path(work) / "work" / "kit-out")
+        result.notes.append(
+            "kitは未生成のため、ビルド先 "
+            + values["kit"]
+            + " を割り当てました (パイプラインが自動生成)。")
     return result
 
 

@@ -121,7 +121,7 @@ def _autofill(opts: Options) -> None:
     2026-12-30: no hand-typed disk numbers). Explicit values win;
     ambiguous/missing items stay unselected and are shown.
     """
-    if opts.container and opts.esp_device:
+    if opts.container and opts.esp_device and opts.kit:
         return
     detection = autodetect.collect(
         work=opts.work, partition_name=opts.partition_name,

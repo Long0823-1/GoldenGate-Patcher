@@ -112,10 +112,21 @@ class Detect(unittest.TestCase):
         self.assertNotIn("kit", d.values)
         self.assertFalse(d.ok)
 
-    def test_no_kit_is_note_not_problem(self):
+    def test_no_kit_assigns_build_path(self):
+        # Nobody types paths: the kit build output is assigned
+        # and the pipeline builds it there automatically.
         d = detect(kits=())
         self.assertTrue(d.ok, d.problems)
-        self.assertNotIn("kit", d.values)
+        self.assertEqual(d.values["kit"],
+                         "/Users/x/gg-build/work/kit-out")
+
+    def test_usb_candidates_listed_not_picked(self):
+        disks = {"AllDisksAndPartitions": DISKS[
+            "AllDisksAndPartitions"] + [
+            {"DeviceIdentifier": "disk4", "Internal": False,
+             "BusProtocol": "USB", "Partitions": []}]}
+        d = detect(disks=disks)
+        self.assertEqual(d.values["usb_candidates"], ["disk4"])
 
 
 class FillOptions(unittest.TestCase):
