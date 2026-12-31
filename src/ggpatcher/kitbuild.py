@@ -257,6 +257,14 @@ class KitBuild:
         out = self.build / out_name
         if out.exists():
             shutil.rmtree(out)
+        # Re-running a stage the same day regenerates identical
+        # artifact folders; the build driver refuses existing
+        # ones, so clear today's first (they are rebuilt below).
+        stamp = time.strftime("%Y%m%d")
+        for target in targets:
+            for old in self.store.glob(
+                    f"artifacts/{target}-{stamp}-*"):
+                shutil.rmtree(old)
         run([self.py, "-I", "release/build/build", *targets,
              "--out", str(out), "--artifact",
              str(self.store / "artifacts"), *extra],
