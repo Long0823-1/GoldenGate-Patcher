@@ -97,15 +97,27 @@ def python314(work: Path) -> str:
 
 
 def go_binary(work: Path) -> str:
-    found = shutil.which("go")
-    if found:
-        return found
+    """Go binary, work toolchain first.
+
+    The GUI's osascript elevation strips PATH down to the
+    system default, so a bare ``go`` is not found there even
+    when the toolchain copy exists (ours stage, hao-app
+    build, 2026-12-31: ``env: go: No such file or
+    directory``). Never rely on PATH alone; the pinned
+    toolchain copy also keeps GUI and CLI builds identical.
+    """
     for cand in (work / "toolchain" / "go" / "bin" / "go",
                  Path("/opt/homebrew/bin/go"),
                  Path("/usr/local/go/bin/go")):
         if cand.is_file() and os.access(cand, os.X_OK):
             return str(cand)
-    raise KitBuildError("Go toolchain がありません。")
+    found = shutil.which("go")
+    if found:
+        return found
+    raise KitBuildError(
+        "Go toolchain がありません "
+        f"({work}/toolchain/go/bin/go、/opt/homebrew/bin/go、"
+        "/usr/local/go/bin/go、PATH)。")
 
 
 def run(cmd, cwd=None, env=None) -> None:
@@ -291,7 +303,7 @@ class KitBuild:
         run([self.py, "-I", "release/build/build", *targets,
              "--out", str(out), "--artifact",
              str(self.store / "artifacts"), *extra],
-            cwd=self.hao)
+            cwd=self.hao, env=self.toolchain_env())
         return out
 
     def _repin_built(self, row: str, artifact_glob: str,
@@ -473,6 +485,23 @@ class KitBuild:
              "(GoldenGate Patcher)"], env=env)
         print("committed hao-runtime Tahoe SDK compat "
               "declarations locally", flush=True)
+
+    def toolchain_env(self, base: dict | None = None) -> dict:
+        """Environment with the toolchain Go on PATH.
+
+        hao's build driver shells out to a bare ``go``
+        (``env GOTOOLCHAIN=... go -C ... build``), so passing
+        an explicit binary is not enough: its directory must
+        lead PATH for every build-driver invocation. Under
+        the GUI's osascript elevation PATH has no toolchain
+        entry and the ours stage died on hao-app
+        (2026-12-31). GUI and CLI share this core path."""
+        env = dict(os.environ if base is None else base)
+        go_dir = str(Path(go_binary(self.work)).parent)
+        parts = [p for p in env.get("PATH", "").split(os.pathsep)
+                 if p and p != go_dir]
+        env["PATH"] = os.pathsep.join([go_dir, *parts])
+        return env
 
     def private_tmp_env(self) -> dict:
         """Environment with a private TMPDIR for hao-embed.
@@ -674,7 +703,7 @@ class KitBuild:
                  "kernel-repairs", "--out", str(out),
                  "--with", f"commpage={out / 'intel-commpage'}",
                  "--artifact", str(self.store / "artifacts")],
-                cwd=self.hao)
+                cwd=self.hao, env=self.toolchain_env())
         finally:
             self._unmount(kdk_point)
             self._unmount(rosetta)
@@ -690,7 +719,7 @@ class KitBuild:
         run([self.py, "-I", "release/build/build",
              "kernel-repair-binding", "--out", str(out),
              "--artifact", str(self.store / "artifacts")],
-            cwd=self.hao)
+            cwd=self.hao, env=self.toolchain_env())
         binding_root = self.artifact_dir("kernel-repair-binding")
         run(["ditto", str(out / "kernel-repair-binding" / "binding"),
              str(binding_root / "binding")])
@@ -725,14 +754,11 @@ class KitBuild:
         digests_path = self.build / "digests.json"
         digests_path.write_text(json.dumps(digests))
         kit.parent.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ)
         go = go_binary(self.work)
-        env["PATH"] = str(Path(go).parent) + os.pathsep + \
-            env.get("PATH", "")
         run([go, "run", "./cmd/gg-stage-kit",
              "-top", str(self.hao), "-assembly", ASSEMBLY,
              "-out", str(kit), "-digests", str(digests_path)],
-            cwd=self.hao, env=env)
+            cwd=self.hao, env=self.toolchain_env())
         if not (kit / "kit.json").is_file():
             raise KitBuildError(f"kit生成後も {kit}/kit.json がありません。")
 

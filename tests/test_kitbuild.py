@@ -216,6 +216,30 @@ class KitBuildTest(unittest.TestCase):
         with self.assertRaises(kitbuild.KitBuildError):
             self.kb.private_tmp_env()
 
+    def test_build_targets_puts_toolchain_go_on_path(self):
+        # GUI elevation strips PATH; hao's build driver shells
+        # out to a bare `go` and the ours stage died on
+        # hao-app: "env: go: No such file or directory"
+        # (2026-12-31). Toolchain Go must lead PATH, and the
+        # toolchain copy wins over any PATH copy.
+        import os
+        go = self.work / "toolchain/go/bin/go"
+        go.parent.mkdir(parents=True)
+        go.write_text("#!/bin/sh\n")
+        go.chmod(0o755)
+        with mock.patch.dict(os.environ,
+                             {"PATH": "/usr/bin:/bin"}), \
+                mock.patch.object(kitbuild.shutil, "which",
+                                  return_value="/elsewhere/go"), \
+                mock.patch.object(kitbuild, "run") as run:
+            self.assertEqual(kitbuild.go_binary(self.work),
+                             str(go))
+            self.kb._build_targets(["hao-app"], "build-ours")
+        env = run.call_args[1]["env"]
+        self.assertEqual(env["PATH"].split(os.pathsep)[0],
+                         str(go.parent))
+        self.assertIn("/usr/bin", env["PATH"].split(os.pathsep))
+
     def test_pipeline_kitbuild_stages(self):
         opts = Options(container="disk1", esp_device="disk0s2",
                        work=str(self.work))

@@ -467,7 +467,6 @@ def cmd_pipeline_build_assemble(args) -> int:
     import hashlib
     import os
     import platform
-    import shutil
     import subprocess
     work = Path(args.work)
     clone = work / "hao-patcher"
@@ -489,18 +488,14 @@ def cmd_pipeline_build_assemble(args) -> int:
               "fetch-inputs checks the pin out; refusing to build "
               "hao-assemble from anything else.", file=sys.stderr)
         return 3
-    go = shutil.which("go")
-    if not go:
-        for candidate in (work / "toolchain" / "go" / "bin" / "go",
-                          Path("/opt/homebrew/bin/go"),
-                          Path("/usr/local/go/bin/go")):
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                go = str(candidate)
-                break
-    if not go:
-        print("REFUSED: Go toolchain not found (PATH, "
-              f"{work}/toolchain/go/bin/go, /opt/homebrew/bin/go, "
-              "/usr/local/go/bin/go). Install Go or place it in the "
+    # Toolchain Go first, never PATH alone: the GUI elevation
+    # strips PATH (ours stage, 2026-12-31). One resolver in
+    # kitbuild, shared by GUI and CLI.
+    from . import kitbuild
+    try:
+        go = kitbuild.go_binary(work)
+    except kitbuild.KitBuildError as exc:
+        print(f"REFUSED: {exc} Install Go or place it in the "
               "work toolchain; refusing to reuse an existing "
               "hao-assemble binary of unknown origin.",
               file=sys.stderr)
@@ -511,6 +506,8 @@ def cmd_pipeline_build_assemble(args) -> int:
     tmp = work / "hao-assemble.building"
     env = dict(os.environ, GOOS="darwin", GOARCH=arch,
                CGO_ENABLED="0")
+    env["PATH"] = str(Path(go).parent) + os.pathsep + \
+        env.get("PATH", "")
     proc = subprocess.run(
         [go, "build", "-o", str(tmp), "./cmd/hao-assemble/"],
         cwd=clone, env=env)
