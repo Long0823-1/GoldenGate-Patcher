@@ -38,8 +38,8 @@ class KitBuildTest(unittest.TestCase):
         dest.parent.mkdir(parents=True)
         dest.write_bytes(b"fl")
         with mock.patch.object(kitbuild, "run") as run, \
-                mock.patch.object(self.kb, "lock_check",
-                                  return_value=True):
+                mock.patch.object(self.kb, "lock_check_detail",
+                                  return_value=(True, "")):
             self.kb.repin("fl", dest)
         text = (self.work / "hao-patcher/release/inputs/common/fl") \
             .read_text()
@@ -124,6 +124,46 @@ class KitBuildTest(unittest.TestCase):
         self.kb.patch_runtime_sdk_compat()
         self.assertEqual(src.read_text(), text)
         src.write_text("#define SAFE_OPEN (O_CLOEXEC | O_CLOFORK)\n")
+        with self.assertRaises(kitbuild.KitBuildError):
+            self.kb.patch_runtime_sdk_compat()
+
+    def test_patch_runtime_sdk_compat_commits_clean_tree(self):
+        # Uncommitted compat patches make hao-image-payload
+        # record clean=false and the hao_runtime row check
+        # refuses the re-pin ("built from a dirty tree",
+        # 2026-12-31). The patches must land as a local commit
+        # so the payload builds from a clean tree.
+        import subprocess
+        runtime = self.work / "hao-runtime"
+        src = runtime / "src/spawn_pref.c"
+        src.parent.mkdir(parents=True)
+        src.write_text("#include <fcntl.h>\n"
+                       "#define SAFE_OPEN (O_CLOEXEC | O_CLOFORK)\n")
+        (runtime / "src/runtime.c").write_text(
+            "#include <mach-o/dyld.h>\n"
+            "void f(void *h) { _dyld_get_dlopen_image_header(h); }\n")
+        git = ["git", "-C", str(runtime)]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(
+            git + ["-c", "user.name=t", "-c", "user.email=t@t",
+                   "commit", "-qm", "pin"], check=True)
+        self.kb.patch_runtime_sdk_compat()
+        status = subprocess.run(
+            git + ["status", "--porcelain"],
+            capture_output=True, text=True, check=True)
+        self.assertEqual(status.stdout, "")
+        head = subprocess.run(
+            git + ["rev-parse", "HEAD"], capture_output=True,
+            text=True, check=True).stdout
+        # Idempotent: a rerun adds no second commit.
+        self.kb.patch_runtime_sdk_compat()
+        self.assertEqual(
+            subprocess.run(git + ["rev-parse", "HEAD"],
+                           capture_output=True, text=True,
+                           check=True).stdout, head)
+        # Unrelated dirty paths are refused, not swept in.
+        (runtime / "src/other.c").write_text("x\n")
         with self.assertRaises(kitbuild.KitBuildError):
             self.kb.patch_runtime_sdk_compat()
 

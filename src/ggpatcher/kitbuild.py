@@ -150,13 +150,17 @@ class KitBuild:
                 return line.split(None, 1)[0].strip()
         return ""
 
-    def lock_check(self, row: str) -> bool:
+    def lock_check_detail(self, row: str) -> tuple[bool, str]:
         folder = self.row_file(row).parent
         proc = subprocess.run(
             [self.py, "-I", "release/lock.py", "path",
              str(folder.relative_to(self.hao)), row],
             cwd=self.hao, capture_output=True, text=True)
-        return proc.returncode == 0
+        detail = (proc.stderr or proc.stdout).strip()
+        return proc.returncode == 0, detail
+
+    def lock_check(self, row: str) -> bool:
+        return self.lock_check_detail(row)[0]
 
     def repin(self, row: str, new_path: Path) -> None:
         """Point ROW at NEW_PATH (under store/) and seal its sha."""
@@ -183,8 +187,10 @@ class KitBuild:
         folder = path.parent.relative_to(self.hao)
         run([self.py, "-I", "release/lock.py", "seal",
              str(folder), row], cwd=self.hao)
-        if not self.lock_check(row):
-            raise KitBuildError(f"re-pin後に行 {row} が検証を通りません。")
+        ok, detail = self.lock_check_detail(row)
+        if not ok:
+            raise KitBuildError(
+                f"re-pin後に行 {row} が検証を通りません: {detail}")
         print(f"re-pin: {row} -> {rel}", flush=True)
 
     def artifact_dir(self, name: str) -> Path:
@@ -418,6 +424,55 @@ class KitBuild:
             src.write_text(text.replace(anchor, anchor + insert, 1))
             print(f"patched hao-runtime {name}: {symbol} fallback",
                   flush=True)
+        self._commit_runtime_compat(
+            tuple(f"src/{name}" for name, *_ in patches))
+
+    def _commit_runtime_compat(self, patched: tuple) -> None:
+        """Commit the compat declarations in the runtime clone.
+
+        hao-image-payload records clean=false for a dirty tree
+        and the hao_runtime row check refuses it ("payload:
+        built from a dirty tree", 2026-12-31), so uncommitted
+        compat patches can never re-pin. A local commit on top
+        of the pin keeps the tree clean and the payload
+        manifest honest about what was built; the fixed
+        identity/date make the commit hash reproducible across
+        reruns. Any other dirty path stops instead of being
+        swept into the commit."""
+        if not (self.runtime / ".git").exists():
+            return
+        proc = subprocess.run(
+            ["git", "-C", str(self.runtime), "status",
+             "--porcelain"], capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise KitBuildError(
+                f"hao-runtimeの状態を確認できません: "
+                f"{proc.stderr.strip()}")
+        dirty = [line[3:] for line in proc.stdout.splitlines()
+                 if line.strip()]
+        if not dirty:
+            return
+        extra = [p for p in dirty if p not in patched]
+        if extra:
+            raise KitBuildError(
+                "hao-runtimeに互換パッチ以外の変更があります: "
+                + ", ".join(extra))
+        env = dict(os.environ)
+        env.update({
+            "GIT_AUTHOR_NAME": "GoldenGate Patcher",
+            "GIT_AUTHOR_EMAIL": "ggpatcher@localhost",
+            "GIT_AUTHOR_DATE": "2026-12-31T00:00:00+09:00",
+            "GIT_COMMITTER_NAME": "GoldenGate Patcher",
+            "GIT_COMMITTER_EMAIL": "ggpatcher@localhost",
+            "GIT_COMMITTER_DATE": "2026-12-31T00:00:00+09:00",
+        })
+        run(["git", "-C", str(self.runtime), "add", "--",
+             *dirty])
+        run(["git", "-C", str(self.runtime), "commit", "-q",
+             "-m", "Tahoe SDK compat declarations "
+             "(GoldenGate Patcher)"], env=env)
+        print("committed hao-runtime Tahoe SDK compat "
+              "declarations locally", flush=True)
 
     def private_tmp_env(self) -> dict:
         """Environment with a private TMPDIR for hao-embed.
