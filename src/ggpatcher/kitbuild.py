@@ -389,7 +389,32 @@ class KitBuild:
         subprocess.run(["hdiutil", "detach", str(point)],
                        capture_output=True)
 
+    def patch_runtime_sdk_compat(self) -> None:
+        """hao-runtime targets Golden Gate, but it is compiled on
+        Tahoe: O_CLOFORK (0x08000000, kernel fcntl flag) is absent
+        from the Tahoe SDK headers, so spawn_pref.c does not
+        compile there (payload stage, 2026-12-31). Add the
+        fallback define to the pinned clone; idempotent, and a
+        missing anchor stops instead of guessing."""
+        src = self.runtime / "src" / "spawn_pref.c"
+        text = src.read_text()
+        if "#define O_CLOFORK" in text:
+            return
+        anchor = "#include <fcntl.h>\n"
+        if anchor not in text or "O_CLOFORK" not in text:
+            raise KitBuildError(
+                f"{src} に O_CLOFORK 互換定義を入れられません。")
+        src.write_text(text.replace(
+            anchor,
+            anchor + "#ifndef O_CLOFORK\n"
+                     "#define O_CLOFORK 0x08000000\n"
+                     "#endif\n",
+            1))
+        print("patched hao-runtime spawn_pref.c: O_CLOFORK fallback",
+              flush=True)
+
     def payload(self) -> None:
+        self.patch_runtime_sdk_compat()
         userspace = self.row_path("golden_gate_userspace")
         mounts = {}
         try:

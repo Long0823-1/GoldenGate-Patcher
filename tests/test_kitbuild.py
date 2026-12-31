@@ -100,6 +100,25 @@ class KitBuildTest(unittest.TestCase):
         # before starting instead of dying inside ripatch.
         self.assertEqual(run.call_count, 1)
 
+    def test_patch_runtime_sdk_compat_o_clofork(self):
+        # Tahoe SDK headers lack O_CLOFORK; payload compile died
+        # in spawn_pref.c (2026-12-31). Fallback define is added
+        # once, idempotently.
+        src = self.work / "hao-runtime/src/spawn_pref.c"
+        src.parent.mkdir(parents=True)
+        src.write_text("#include <fcntl.h>\n"
+                       "#define SAFE_OPEN (O_CLOEXEC | O_CLOFORK)\n")
+        self.kb.patch_runtime_sdk_compat()
+        text = src.read_text()
+        self.assertIn("#ifndef O_CLOFORK\n"
+                      "#define O_CLOFORK 0x08000000\n"
+                      "#endif\n", text)
+        self.kb.patch_runtime_sdk_compat()
+        self.assertEqual(src.read_text(), text)
+        src.write_text("#define SAFE_OPEN (O_CLOEXEC | O_CLOFORK)\n")
+        with self.assertRaises(kitbuild.KitBuildError):
+            self.kb.patch_runtime_sdk_compat()
+
     def test_pipeline_kitbuild_stages(self):
         opts = Options(container="disk1", esp_device="disk0s2",
                        work=str(self.work))
