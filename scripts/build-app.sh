@@ -46,8 +46,12 @@ cp "$ROOT/README.md" "$ROOT/LICENSE" "$APP/Contents/Resources/"
 echo "Smoke-testing bundled core..."
 PYTHONPATH="$APP/Contents/Resources" python3 -m ggpatcher \
     gpu --vendor 0x8086 --device 0x5917 >/dev/null
+# Explicit Tahoe sizes: autodetect would make the smoke test
+# depend on this machine's current free space (2026-12-31).
 PYTHONPATH="$APP/Contents/Resources" python3 -m ggpatcher \
-    install --container disk5 --esp-device disk0s1 >/dev/null
+    install --container disk5 --esp-device disk0s1 \
+    --size-gib 80 --tahoe-container-gib 254 \
+    --tahoe-free-gib 219 >/dev/null
 
 codesign --force --deep --sign - "$APP"
 echo "Built: $APP"
