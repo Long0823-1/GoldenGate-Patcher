@@ -282,6 +282,7 @@ class KitBuild:
         self._repin_built("oclp_source", "oclp-source-*",
                           "oclp-source.tar")
         site_root = self.artifact_dir("python-site")
+        site_root.rmdir()  # python-site make creates OUT itself
         run([self.py, "-I", "release/python-site", "make",
              str(site_root)], cwd=self.hao)
         self.repin("python_site", site_root / "site")
