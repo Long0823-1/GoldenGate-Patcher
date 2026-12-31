@@ -1385,6 +1385,64 @@ def restore_refind_entry(efi_dir: Path) -> Path:
     return boot_path
 
 
+def remove_golden_gate_entry(efi_dir: Path) -> list[str]:
+    """ESP cleanup for uninstalling Golden Gate (2026-12-31).
+
+    Undoes the rEFInd shim layout (restore_refind_entry: shim
+    removed, OC-Tahoe renamed back to EFI/OC, kept BOOTx64.efi
+    restored), then removes what restore leaves behind:
+    EFI/OC-GoldenGate, EFI/refind, EFI/BOOT/refind.conf and the
+    BOOTx64-OpenCore.efi retreat. A layout that never had the
+    shim (Tahoe real at EFI/OC) only loses the Golden Gate tree.
+    Tahoe's real OpenCore tree must exist before and after;
+    anything unexpected refuses before writing. Returns the
+    removed/restored paths for the report. Callers take a full
+    ESP backup first (uninstall does).
+    """
+    efi_dir = Path(efi_dir)
+    layout = _classify_refind_layout(efi_dir)
+    done: list[str] = []
+    if layout.state != "fresh":
+        restore_refind_entry(efi_dir)
+        done.append(f"EFI/{TAHOE_OC_DIR} -> EFI/{SHIM_OC_DIR} "
+                    "(rEFInd入口を戻した)")
+    tahoe = tahoe_oc_dir(efi_dir)
+    problem = _real_oc_problem(tahoe)
+    if problem:
+        raise ValueError(
+            f"Tahoeの実OpenCoreを確認できません ({problem})。"
+            "ESP後始末を停止します。")
+    gg = _case_insensitive_child(efi_dir, GG_OC_DIR)
+    if gg is not None:
+        if gg.is_symlink() or not gg.is_dir():
+            raise ValueError(
+                f"EFI/{GG_OC_DIR} が実ディレクトリではありません。"
+                "想定外のため停止します。")
+        shutil.rmtree(gg)
+        done.append(f"EFI/{GG_OC_DIR} 削除")
+    refind = _case_insensitive_child(efi_dir, "refind")
+    if refind is not None:
+        if refind.is_symlink() or not refind.is_dir():
+            raise ValueError(
+                "EFI/refind が実ディレクトリではありません。"
+                "想定外のため停止します。")
+        shutil.rmtree(refind)
+        done.append("EFI/refind 削除")
+    boot_dir, _boot, retreat, _ = _boot_paths(efi_dir)
+    for name in ("refind.conf", BOOT_RETREAT_NAME):
+        path = _case_insensitive_child(boot_dir, name)
+        if path is not None and path.is_file() \
+                and not path.is_symlink():
+            path.unlink()
+            done.append(f"EFI/BOOT/{name} 削除")
+    problem = _real_oc_problem(tahoe_oc_dir(efi_dir))
+    if problem:
+        raise ValueError(
+            f"後始末後にTahoeの実OpenCoreを確認できません "
+            f"({problem})。ESPバックアップから戻してください。")
+    return done
+
+
 def golden_gate_oc_problems(efi_dir: Path) -> list[str]:
     """Why EFI/OC-GoldenGate is not a safe assembly write target.
 

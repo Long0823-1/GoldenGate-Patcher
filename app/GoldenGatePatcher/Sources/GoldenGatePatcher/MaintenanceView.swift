@@ -15,6 +15,7 @@ struct MaintenanceView: View {
     @State private var confirmCleanup = false
     @State private var confirmSeparate = false
     @State private var confirmBootProfile = false
+    @State private var confirmUninstall = false
     @State private var oclpWifiBt = false
     @State private var servicesEnabled = true
     @State private var wifiAlt = "auto"
@@ -36,6 +37,7 @@ struct MaintenanceView: View {
                     pickerCard
                     bootProfileCard
                     gpuCard
+                    uninstallCard
                     logCard
                 }
             }
@@ -88,6 +90,24 @@ struct MaintenanceView: View {
         } message: {
             Text("Tahoe構成を基礎にGG必須差分だけ上書きします。"
                  + "適用前にESP全体をバックアップします。")
+        }
+        .confirmationDialog(
+            "Golden Gateを削除してTahoeへ統合しますか？",
+            isPresented: $confirmUninstall) {
+            Button("削除して統合", role: .destructive) {
+                runCore(uninstallArgs(execute: true))
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("警告: Golden Gateコンテナ "
+                 + "\(options.container) を削除します。"
+                 + "Golden Gate側のデータは消えます。"
+                 + "空いた容量はTahoeコンテナへ統合し、"
+                 + "ESPのrEFInd入口とOC-GoldenGateも"
+                 + "後始末します。対象は実行直前に再特定され、"
+                 + "一致しなければ停止します。Tahoeは消えません。"
+                 + "管理者パスワードは開始時に1回だけ"
+                 + "求められます。")
         }
     }
 
@@ -201,6 +221,33 @@ struct MaintenanceView: View {
         .disabled(running)
     }
 
+    private var uninstallCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Golden Gate削除・Tahoe統合",
+                  systemImage: "trash")
+                .font(.headline)
+            Text("Golden Gateコンテナを削除し、空いた容量を"
+                 + "Tahoeコンテナへ統合します。ESPのrEFInd入口は"
+                 + "戻し、OC-GoldenGateも削除します。"
+                 + "Tahoeは消えません。")
+                .font(.callout).foregroundStyle(.secondary)
+            DetectRow(label: "対象コンテナ",
+                      value: options.container)
+            DetectRow(label: "ESP", value: options.espDevice)
+            HStack {
+                Button("削除・統合計画") {
+                    runCore(uninstallArgs(execute: false))
+                }
+                Button("Golden Gateを削除してTahoeへ統合") {
+                    confirmUninstall = true
+                }
+                .disabled(options.container.isEmpty)
+            }
+        }
+        .glassCard()
+        .disabled(running)
+    }
+
     private var logCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("ログ", systemImage: "terminal").font(.headline)
@@ -281,6 +328,21 @@ struct MaintenanceView: View {
         if execute {
             args += ["--execute", "--confirm",
                      "--backup", backupPath("esp-before-separate")]
+        }
+        return args
+    }
+
+    private func uninstallArgs(execute: Bool) -> [String] {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ggpatcher-options.json")
+        if let data = try? JSONEncoder().encode(options) {
+            try? data.write(to: url)
+        }
+        var args = ["uninstall", execute ? "run" : "plan",
+                    "--options", url.path]
+        if execute {
+            args += ["--execute", "--elevate",
+                     "--confirm-container", options.container]
         }
         return args
     }

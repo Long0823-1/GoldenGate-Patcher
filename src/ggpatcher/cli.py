@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from . import (autodetect, gpu, pipeline, plan as plan_mod,
-               preflight, recreate, upstream)
+               preflight, recreate, uninstall, upstream)
 from .options import Options
 from .paths import Layout, expand
 from .privilege import is_root, original_user
@@ -342,6 +342,36 @@ def cmd_recreate(args) -> int:
         opts, work, execute=True,
         confirm_container=args.confirm_container,
         original_user=original_user())
+
+
+def cmd_uninstall(args) -> int:
+    """Delete Golden Gate, grow Tahoe into the space, clean ESP.
+
+    Dry-run (plan) by default; execution requires --execute and
+    --confirm-container repeating the re-identified Golden Gate
+    container. With --elevate the admin password is asked once at
+    the start. Tahoe's container is only grown, never deleted.
+    """
+    opts = _options_from(args)
+    opts.mode = "partition"
+    _autofill(opts)
+    work = Layout.of(opts.work or None).root
+    if args.uninstall_command == "plan" or not args.execute:
+        return uninstall.run_uninstall(opts, work, execute=False)
+    if args.elevate and not is_root():
+        argv = _elevated_argv(
+            ["uninstall", "run", "--execute",
+             "--confirm-container", args.confirm_container],
+            opts, work)
+        print("管理者パスワードを1回だけ求めます "
+              "(GGコンテナ削除・Tahoe統合・ESP後始末)。",
+              flush=True)
+        import subprocess
+        return subprocess.run(pipeline.elevation_command(
+            argv, original_user())).returncode
+    return uninstall.run_uninstall(
+        opts, work, execute=True,
+        confirm_container=args.confirm_container)
 
 
 def cmd_pipeline_fresh(args) -> int:
@@ -1985,6 +2015,26 @@ def main(argv=None) -> int:
                         help="repeat the re-identified Golden Gate "
                              "container to delete (see plan)")
         rp.set_defaults(fn=cmd_recreate)
+
+    un_top = sub.add_parser(
+        "uninstall",
+        help="delete the Golden Gate container, grow Tahoe's "
+             "container into the freed space and clean the ESP "
+             "boot entry (rEFInd shim undone, OC-GoldenGate "
+             "removed); dry-run by default, --execute --elevate "
+             "asks the admin password once; Tahoe is never deleted")
+    un_sub = un_top.add_subparsers(dest="uninstall_command",
+                                   required=True)
+    for name in ("plan", "run"):
+        up = un_sub.add_parser(name)
+        add_options(up)
+        up.add_argument("--execute", action="store_true")
+        up.add_argument("--elevate", action="store_true",
+                        help="ask the admin password once at the start")
+        up.add_argument("--confirm-container", default="",
+                        help="repeat the re-identified Golden Gate "
+                             "container to delete (see plan)")
+        up.set_defaults(fn=cmd_uninstall)
 
     it = sub.add_parser(
         "import-tahoe",
