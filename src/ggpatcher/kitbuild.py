@@ -16,7 +16,15 @@ Stages (pipeline names):
                  (SHA256 from the row files)
   prereq-ours    ripatch / oclp-source / python-site + re-pin
   made-on-mac    RELEASE.json (generic-26B131, 12 rows) +
-                 release/make-on-mac RELEASE.json --work mom3
+                 release/make-on-mac --only ... --work mom3 in
+                 two phases; the IPSW (25 GB) is reclaimed
+                 after the userspace/kernel rows check and the
+                 installer (17 GB) after the donor rows check,
+                 because keeping both downloads plus the
+                 extracted images exhausts a 156 GB Tahoe
+                 container mid-donor (ripatch ENOSPC,
+                 2026-12-31). Later stages read neither row;
+                 a rerun skips rows that already check.
   payload        hao-runtime payload from the userspace images
                  (hao-image-payload) + hao_runtime re-pin
   ours           shims/fl/volgroup/hao-app/codeid/efi-record
@@ -209,12 +217,15 @@ class KitBuild:
              "MacKernelSDK"], cwd=self.hao)
         for filename, row in PLACED_INPUTS.items():
             src = self.inputs / filename
+            dest = self.row_path(row)
+            if dest.is_file() and self.lock_check(row):
+                # Already placed (a rerun after reclaim below):
+                # the download original is not needed again.
+                src.unlink(missing_ok=True)
+                continue
             if not src.is_file():
                 raise KitBuildError(
                     f"入力 {src} がありません (fetch-inputs未完)。")
-            dest = self.row_path(row)
-            if dest.is_file() and self.lock_check(row):
-                continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists():
                 dest.unlink()
@@ -224,6 +235,12 @@ class KitBuild:
                 shutil.copyfile(src, dest)
             if not self.lock_check(row):
                 raise KitBuildError(f"配置後に行 {row} が検証を通りません。")
+            # The row copy is verified; drop the download
+            # original so a copy-fallback duplicate does not
+            # hold tens of GB through the whole build. An APFS
+            # clone shares blocks, so this never invalidates
+            # the placed copy.
+            src.unlink(missing_ok=True)
         self._fetch_row("ipsw_tool", IPSW_TOOL_URL)
         for row_file in sorted(
                 (self.hao / "release/inputs/common")
@@ -295,6 +312,48 @@ class KitBuild:
              str(site_root)], cwd=self.hao)
         self.repin("python_site", site_root / "site")
 
+    # Rows made from the IPSW, then rows made from the Tahoe
+    # installer. Splitting lets each download be reclaimed as
+    # soon as its rows check (see module docstring).
+    MADE_ON_MAC_PHASES = (
+        (["golden_gate_userspace", "darwin27_kernel",
+          "qemu_reference_efi"], "ipsw_27_0"),
+        (["tahoe_kmutil", "tahoe_os_cache_x86_64h",
+          "tahoe_basesystem", "tahoe_native_donors",
+          "tahoe_extensions_donors", "tahoe_driverkit_donors",
+          "tahoe_boot_donors", "tahoe_recovery_donors",
+          "tahoe_kc_builder"], "installer"),
+    )
+    # Donor phase peak: the minimal tree plus one reconstructed
+    # cryptex image at a time. Refuse clearly below this instead
+    # of dying inside ripatch with its stderr suppressed.
+    DONOR_MIN_FREE = 8 << 30
+
+    def _free_bytes(self) -> int:
+        return shutil.disk_usage(self.work).free
+
+    def _reclaim_download(self, row: str) -> None:
+        """Delete a download row's file and its inputs/ original.
+
+        Only called after the rows made from it check; no later
+        stage reads it, and a rerun skips checked rows, so the
+        download is never needed again within this build. A
+        fresh rebuild re-downloads it.
+        """
+        targets = []
+        try:
+            targets.append(self.row_path(row))
+        except KitBuildError:
+            pass
+        targets += [self.inputs / name
+                    for name, r in PLACED_INPUTS.items() if r == row]
+        for target in targets:
+            if target.is_file():
+                target.unlink()
+                print(f"容量回収: {target} を削除", flush=True)
+        print(f"空き容量: {self._free_bytes() / (1 << 30):.1f} GiB",
+              flush=True)
+
     def made_on_mac(self) -> None:
         release = {"assembly": ASSEMBLY,
                    "made_on_mac": [{"row": r}
@@ -303,9 +362,21 @@ class KitBuild:
         release_path = self.build / "RELEASE.json"
         release_path.parent.mkdir(parents=True, exist_ok=True)
         release_path.write_text(json.dumps(release, indent=1) + "\n")
-        run([self.py, "-I", "release/make-on-mac",
-             str(release_path), "--work", str(self.build / "mom3")],
-            cwd=self.hao)
+        for rows, download in self.MADE_ON_MAC_PHASES:
+            if download == "installer" and \
+                    self._free_bytes() < self.DONOR_MIN_FREE:
+                raise KitBuildError(
+                    f"空き容量が {self._free_bytes() / (1 << 30):.1f} "
+                    "GiBしかありません。donor生成には最低 "
+                    f"{self.DONOR_MIN_FREE / (1 << 30):.0f} GiB必要です。"
+                    "Tahoe側で容量を空けてから再実行してください"
+                    "(完了済みの段階は再開時に省略されます)。")
+            run([self.py, "-I", "release/make-on-mac",
+                 str(release_path), "--work",
+                 str(self.build / "mom3"),
+                 *[arg for row in rows for arg in ("--only", row)]],
+                cwd=self.hao)
+            self._reclaim_download(download)
 
     def _mount(self, dmg: Path, name: str) -> Path:
         point = self.build / f"mnt-{name}"

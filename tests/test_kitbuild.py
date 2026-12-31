@@ -50,7 +50,25 @@ class KitBuildTest(unittest.TestCase):
         self.assertIn("seal", seal)
 
     def test_made_on_mac_release_json(self):
-        with mock.patch.object(kitbuild, "run") as run:
+        # Downloads in place: both must be reclaimed after the
+        # phase that reads them, or a small Tahoe container
+        # fills mid-donor (2026-12-31 ripatch ENOSPC).
+        hao = self.work / "hao-patcher"
+        (hao / "release/inputs/25G342/installer").write_text(
+            "abc123 store/installers/25G342/InstallAssistant.pkg\n")
+        placed = [self.kb.row_path("ipsw_27_0"),
+                  self.kb.row_path("installer")]
+        originals = [self.work / "inputs" /
+                     "UniversalMac_27.2.1_26B131_Restore.ipsw",
+                     self.work / "inputs" /
+                     "InstallAssistant-25G342.pkg"]
+        for path in placed + originals:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+        usage = mock.Mock(free=64 << 30)
+        with mock.patch.object(kitbuild, "run") as run, \
+                mock.patch.object(kitbuild.shutil, "disk_usage",
+                                  return_value=usage):
             self.kb.made_on_mac()
         release = json.loads(
             (self.work / "work/RELEASE.json").read_text())
@@ -58,10 +76,29 @@ class KitBuildTest(unittest.TestCase):
         self.assertEqual(
             [r["row"] for r in release["made_on_mac"]],
             kitbuild.MADE_ON_MAC_ROWS)
-        cmd = run.call_args[0][0]
-        self.assertIn("release/make-on-mac", cmd)
-        self.assertNotIn("--inputs", cmd)
-        self.assertNotIn("--store", cmd)
+        self.assertEqual(run.call_count, 2)
+        only = [[c[0][0][i + 1] for i, a in enumerate(c[0][0])
+                 if a == "--only"] for c in run.call_args_list]
+        self.assertEqual(
+            only, [rows for rows, _ in
+                   kitbuild.KitBuild.MADE_ON_MAC_PHASES])
+        for cmd in (c[0][0] for c in run.call_args_list):
+            self.assertIn("release/make-on-mac", cmd)
+            self.assertNotIn("--inputs", cmd)
+            self.assertNotIn("--store", cmd)
+        for path in placed + originals:
+            self.assertFalse(path.exists(), path)
+
+    def test_made_on_mac_refuses_when_donor_would_fill_disk(self):
+        usage = mock.Mock(free=1 << 30)
+        with mock.patch.object(kitbuild, "run") as run, \
+                mock.patch.object(kitbuild.shutil, "disk_usage",
+                                  return_value=usage):
+            with self.assertRaises(kitbuild.KitBuildError):
+                self.kb.made_on_mac()
+        # IPSW phase ran and reclaimed; donor phase refused
+        # before starting instead of dying inside ripatch.
+        self.assertEqual(run.call_count, 1)
 
     def test_pipeline_kitbuild_stages(self):
         opts = Options(container="disk1", esp_device="disk0s2",
