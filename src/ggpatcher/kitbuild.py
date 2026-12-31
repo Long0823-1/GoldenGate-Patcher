@@ -391,27 +391,33 @@ class KitBuild:
 
     def patch_runtime_sdk_compat(self) -> None:
         """hao-runtime targets Golden Gate, but it is compiled on
-        Tahoe: O_CLOFORK (0x08000000, kernel fcntl flag) is absent
-        from the Tahoe SDK headers, so spawn_pref.c does not
-        compile there (payload stage, 2026-12-31). Add the
-        fallback define to the pinned clone; idempotent, and a
-        missing anchor stops instead of guessing."""
-        src = self.runtime / "src" / "spawn_pref.c"
-        text = src.read_text()
-        if "#define O_CLOFORK" in text:
-            return
-        anchor = "#include <fcntl.h>\n"
-        if anchor not in text or "O_CLOFORK" not in text:
-            raise KitBuildError(
-                f"{src} に O_CLOFORK 互換定義を入れられません。")
-        src.write_text(text.replace(
-            anchor,
-            anchor + "#ifndef O_CLOFORK\n"
-                     "#define O_CLOFORK 0x08000000\n"
-                     "#endif\n",
-            1))
-        print("patched hao-runtime spawn_pref.c: O_CLOFORK fallback",
-              flush=True)
+        Tahoe: declarations absent from the Tahoe SDK headers
+        break the payload compile (2026-12-31): O_CLOFORK
+        (0x08000000, kernel fcntl flag) in spawn_pref.c and
+        _dyld_get_dlopen_image_header in runtime.c. Add the
+        fallback declarations to the pinned clone; idempotent,
+        and a missing anchor stops instead of guessing."""
+        patches = (
+            ("spawn_pref.c", "#include <fcntl.h>\n", "O_CLOFORK",
+             "#ifndef O_CLOFORK\n"
+             "#define O_CLOFORK 0x08000000\n"
+             "#endif\n"),
+            ("runtime.c", "#include <mach-o/dyld.h>\n",
+             "_dyld_get_dlopen_image_header",
+             "const struct mach_header *"
+             "_dyld_get_dlopen_image_header(void *handle);\n"),
+        )
+        for name, anchor, symbol, insert in patches:
+            src = self.runtime / "src" / name
+            text = src.read_text()
+            if insert in text:
+                continue
+            if anchor not in text or symbol not in text:
+                raise KitBuildError(
+                    f"{src} に {symbol} 互換定義を入れられません。")
+            src.write_text(text.replace(anchor, anchor + insert, 1))
+            print(f"patched hao-runtime {name}: {symbol} fallback",
+                  flush=True)
 
     def payload(self) -> None:
         self.patch_runtime_sdk_compat()

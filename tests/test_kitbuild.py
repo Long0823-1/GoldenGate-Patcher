@@ -108,11 +108,19 @@ class KitBuildTest(unittest.TestCase):
         src.parent.mkdir(parents=True)
         src.write_text("#include <fcntl.h>\n"
                        "#define SAFE_OPEN (O_CLOEXEC | O_CLOFORK)\n")
+        runtime_c = self.work / "hao-runtime/src/runtime.c"
+        runtime_c.write_text(
+            "#include <mach-o/dyld.h>\n"
+            "void f(void *h) { _dyld_get_dlopen_image_header(h); }\n")
         self.kb.patch_runtime_sdk_compat()
         text = src.read_text()
         self.assertIn("#ifndef O_CLOFORK\n"
                       "#define O_CLOFORK 0x08000000\n"
                       "#endif\n", text)
+        self.assertIn(
+            "const struct mach_header *"
+            "_dyld_get_dlopen_image_header(void *handle);\n",
+            runtime_c.read_text())
         self.kb.patch_runtime_sdk_compat()
         self.assertEqual(src.read_text(), text)
         src.write_text("#define SAFE_OPEN (O_CLOEXEC | O_CLOFORK)\n")
