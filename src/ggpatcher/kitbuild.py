@@ -419,6 +419,26 @@ class KitBuild:
             print(f"patched hao-runtime {name}: {symbol} fallback",
                   flush=True)
 
+    def private_tmp_env(self) -> dict:
+        """Environment with a private TMPDIR for hao-embed.
+
+        hao-embed refuses a group/other-writable temp dir
+        ("/private/tmp is writable by group or others (mode
+        1777)", 2026-12-31). The GUI's osascript elevation
+        drops the per-user TMPDIR (/var/folders/.../T), so
+        the payload child fell back to /private/tmp. Give it
+        a 0700 directory under the build scratch instead;
+        GUI and CLI share this core path."""
+        tmp = self.build / "tmp-private"
+        if tmp.is_symlink():
+            raise KitBuildError(
+                f"{tmp} がシンボリックリンクのため使えません。")
+        tmp.mkdir(parents=True, exist_ok=True)
+        os.chmod(tmp, 0o700)
+        env = dict(os.environ)
+        env["TMPDIR"] = str(tmp)
+        return env
+
     def payload(self) -> None:
         self.patch_runtime_sdk_compat()
         userspace = self.row_path("golden_gate_userspace")
@@ -438,7 +458,7 @@ class KitBuild:
                  str(mounts["rosetta"] /
                      "System/Library/dyld"),
                  str(out), str(mounts["system"])],
-                cwd=self.runtime)
+                cwd=self.runtime, env=self.private_tmp_env())
         finally:
             for point in mounts.values():
                 self._unmount(point)

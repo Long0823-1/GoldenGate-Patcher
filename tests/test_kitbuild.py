@@ -127,6 +127,55 @@ class KitBuildTest(unittest.TestCase):
         with self.assertRaises(kitbuild.KitBuildError):
             self.kb.patch_runtime_sdk_compat()
 
+    def test_payload_uses_private_tmpdir(self):
+        # hao-embed refuses /private/tmp (mode 1777) when the
+        # GUI elevation drops TMPDIR (2026-12-31). Payload must
+        # run with a private 0700 TMPDIR under the build dir.
+        import os
+        import stat
+        userspace = self.work / "userspace"
+        userspace.mkdir()
+        dest_root = self.work / "store/artifacts/hao-runtime-x"
+        dest_root.mkdir(parents=True)
+
+        def fake_run(cmd, cwd=None, env=None):
+            if cmd[0] == "ditto":
+                dest = Path(cmd[2])
+                dest.mkdir(parents=True, exist_ok=True)
+                (dest / "payload-manifest.json").write_text("{}")
+
+        with mock.patch.object(self.kb, "patch_runtime_sdk_compat"), \
+                mock.patch.object(self.kb, "row_path",
+                                  return_value=userspace), \
+                mock.patch.object(
+                    self.kb, "_mount",
+                    side_effect=lambda dmg, name:
+                    self.work / f"mnt-{name}"), \
+                mock.patch.object(self.kb, "_unmount"), \
+                mock.patch.object(self.kb, "artifact_dir",
+                                  return_value=dest_root), \
+                mock.patch.object(self.kb, "repin"), \
+                mock.patch.object(
+                    self.kb, "row_file",
+                    return_value=self.work /
+                    "hao-patcher/release/inputs/common/fl"), \
+                mock.patch.object(kitbuild, "run",
+                                  side_effect=fake_run) as run:
+            self.kb.payload()
+        payload_call = next(
+            c for c in run.call_args_list
+            if c[0][0][0] == "tools/hao-image-payload")
+        tmpdir = Path(payload_call[1]["env"]["TMPDIR"])
+        self.assertEqual(tmpdir, self.work / "work/tmp-private")
+        self.assertEqual(
+            stat.S_IMODE(os.stat(tmpdir).st_mode), 0o700)
+        # A symlinked scratch dir is refused, not followed.
+        import shutil
+        shutil.rmtree(tmpdir)
+        tmpdir.symlink_to(self.work)
+        with self.assertRaises(kitbuild.KitBuildError):
+            self.kb.private_tmp_env()
+
     def test_pipeline_kitbuild_stages(self):
         opts = Options(container="disk1", esp_device="disk0s2",
                        work=str(self.work))
