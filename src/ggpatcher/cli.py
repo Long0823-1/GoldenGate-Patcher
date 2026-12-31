@@ -370,6 +370,18 @@ def cmd_pipeline_fresh(args) -> int:
     return 0
 
 
+def cmd_pipeline_kitbuild(args) -> int:
+    """One kit-generation step (kitbuild.py); writes its marker."""
+    from . import kitbuild
+    work = Path(args.work)
+    rc = kitbuild.run_step(args.step, work)
+    if rc == 0:
+        marker = work / "work" / f"{args.step}.done"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("ok\n")
+    return rc
+
+
 def cmd_pipeline_stage_kit(args) -> int:
     """Record declarations the safety gate checks, beside the kit.
 
@@ -379,30 +391,19 @@ def cmd_pipeline_stage_kit(args) -> int:
     kit = Path(args.kit)
     manifest = kit / "kit.json"
     if not manifest.exists():
-        # Kit auto-fetch/build (user decision 2026-12-30): inputs
-        # are fetched by fetch-inputs; the kit itself is built by
-        # the work folder's stage-kit-local builder when present
-        # (the verified real-machine builder). Nobody supplies a
+        # Kit auto-build (user decision 2026-12-30): the kit is
+        # staged by kitbuild (Go plan/kit.Make) from the rows the
+        # earlier kitbuild stages generated. Nobody supplies a
         # kit path by hand.
-        import subprocess
-        work = Path(args.work)
-        builder = work / "stage-kit-local"
-        if builder.is_file():
-            print(f"kit未生成のため自動ビルドします: {builder}",
-                  flush=True)
-            cmd = [str(builder)] if builder.stat().st_mode & 0o111 \
-                else [sys.executable, str(builder)]
-            rc = subprocess.run(cmd).returncode
-            if rc != 0 or not manifest.exists():
-                print(f"REFUSED: kit自動ビルドに失敗しました "
-                      f"(rc={rc}, {manifest} がありません)。",
-                      file=sys.stderr)
-                return 3
-        else:
-            print(f"REFUSED: staged kit not found: {manifest}. "
-                  f"自動ビルド用 {builder} もありません。"
-                  "fetch-inputs/made-on-mac/payload/kc-link "
-                  "段階の完了後に再実行してください。",
+        from . import kitbuild
+        print("kit未生成のため自動ビルドします (plan/kit.Make)。",
+              flush=True)
+        rc = kitbuild.run_step("stage-kit", Path(args.work), kit)
+        if rc != 0 or not manifest.exists():
+            print(f"REFUSED: kit自動ビルドに失敗しました "
+                  f"(rc={rc}, {manifest} がありません)。"
+                  "place-inputs〜kernel-repairs段階の完了後に"
+                  "再実行してください。",
                   file=sys.stderr)
             return 3
     # Carrier hash format is checked at staging time, not discovered
@@ -1870,6 +1871,13 @@ def main(argv=None) -> int:
                         help="ask the admin password once at the start")
         pp.add_argument("--confirm-container", default="")
         pp.set_defaults(fn=cmd_pipeline)
+    kb = pl_sub.add_parser(
+        "kitbuild",
+        help="one kit-generation step (place-inputs/prereq-ours/"
+             "made-on-mac/payload/ours/kc-link/kernel-repairs)")
+    kb.add_argument("step")
+    kb.add_argument("--work", required=True)
+    kb.set_defaults(fn=cmd_pipeline_kitbuild)
     sk = pl_sub.add_parser("stage-kit")
     sk.add_argument("--work", required=True)
     sk.add_argument("--kit", required=True)

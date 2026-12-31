@@ -1,0 +1,84 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from ggpatcher import kitbuild, pipeline
+from ggpatcher.options import Options
+
+
+class KitBuildTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = Path(self.tmp.name)
+        hao = self.work / "hao-patcher"
+        for folder in kitbuild.LOCK_FOLDERS:
+            (hao / folder).mkdir(parents=True)
+        (hao / "release/inputs/golden/26B131/ipsw_27_0").write_text(
+            "# comment\nabc123 store/inputs/ipsw/x.ipsw\n")
+        (hao / "release/inputs/common/fl").write_text(
+            "# hash: without build.json\n"
+            "def456 store/artifacts/fl-old/fl\n")
+        with mock.patch.object(kitbuild, "python314",
+                               return_value="/usr/bin/python3.14"):
+            self.kb = kitbuild.KitBuild(self.work)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_row_path_and_sha(self):
+        self.assertEqual(
+            self.kb.row_path("ipsw_27_0"),
+            self.work / "hao-patcher/store/inputs/ipsw/x.ipsw")
+        self.assertEqual(self.kb.row_sha("ipsw_27_0"), "abc123")
+
+    def test_repin_rewrites_data_line_and_seals(self):
+        dest = self.work / "store/artifacts/fl-local-20261231/fl"
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(b"fl")
+        with mock.patch.object(kitbuild, "run") as run, \
+                mock.patch.object(self.kb, "lock_check",
+                                  return_value=True):
+            self.kb.repin("fl", dest)
+        text = (self.work / "hao-patcher/release/inputs/common/fl") \
+            .read_text()
+        self.assertIn("# hash: without build.json", text)
+        self.assertIn(
+            "- store/artifacts/fl-local-20261231/fl", text)
+        seal = run.call_args[0][0]
+        self.assertIn("seal", seal)
+
+    def test_made_on_mac_release_json(self):
+        with mock.patch.object(kitbuild, "run") as run:
+            self.kb.made_on_mac()
+        release = json.loads(
+            (self.work / "work/RELEASE.json").read_text())
+        self.assertEqual(release["assembly"], "generic-26B131")
+        self.assertEqual(
+            [r["row"] for r in release["made_on_mac"]],
+            kitbuild.MADE_ON_MAC_ROWS)
+        cmd = run.call_args[0][0]
+        self.assertIn("release/make-on-mac", cmd)
+        self.assertNotIn("--inputs", cmd)
+        self.assertNotIn("--store", cmd)
+
+    def test_pipeline_kitbuild_stages(self):
+        opts = Options(container="disk1", esp_device="disk0s2",
+                       work=str(self.work))
+        stages = pipeline.stage_plan(opts, self.work)
+        names = [s.name for s in stages]
+        for step in kitbuild.STEPS:
+            self.assertIn(step, names)
+            stage = next(s for s in stages if s.name == step)
+            self.assertIn("kitbuild", stage.commands[0])
+            self.assertIn(step, stage.commands[0])
+        flat = " ".join(c for s in stages for cmd in s.commands
+                        for c in cmd)
+        self.assertNotIn("payload.sh", flat)
+        self.assertNotIn("sudo-kc.sh", flat)
+        self.assertNotIn("--inputs", flat)
+
+
+if __name__ == "__main__":
+    unittest.main()

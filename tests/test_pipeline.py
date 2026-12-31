@@ -45,8 +45,10 @@ class StagePlanTest(unittest.TestCase):
         stages = pipeline.stage_plan(opts(), Path("/tmp/gg-test"))
         self.assertEqual(
             [s.name for s in stages],
-            ["preflight", "fetch-inputs", "made-on-mac", "payload",
-             "kc-link", "stage-kit", "esp-backup", "gg-config",
+            ["preflight", "fetch-inputs", "place-inputs",
+             "prereq-ours", "made-on-mac", "payload", "ours",
+             "kc-link", "kernel-repairs", "stage-kit", "esp-backup",
+             "gg-config",
              "refind", "build-assemble", "assemble", "picker",
              "boot-profile", "assistant-app"])
         self.assertEqual([s.name for s in stages if s.privileged],

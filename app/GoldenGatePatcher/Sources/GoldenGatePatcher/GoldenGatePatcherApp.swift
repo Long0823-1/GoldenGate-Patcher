@@ -230,9 +230,13 @@ struct ContentView: View {
     private let pipelineStages = [
         ("preflight", "前提チェック"),
         ("fetch-inputs", "入力取得 (SHA256検証)"),
+        ("place-inputs", "入力配置"),
+        ("prereq-ours", "前提生成"),
         ("made-on-mac", "made-on-mac生成"),
         ("payload", "payload生成"),
+        ("ours", "ours生成"),
         ("kc-link", "Boot KCリンク (管理者)"),
+        ("kernel-repairs", "kernel-repairs生成"),
         ("stage-kit", "kit staging"),
         ("esp-backup", "ESPバックアップ"),
         ("gg-config", "GG側OpenCore生成 (管理者)"),
